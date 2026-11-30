@@ -1,2 +1,0 @@
-# این فایل پس از اجرای دستور زیر به‌صورت خودکار با هش‌های واقعی کتاب‌ها پر می‌شود:
-# node scripts/prepare-release.mjs --source ../data --repo shoaib677HA/farsi-md-books --tag v1.0.0

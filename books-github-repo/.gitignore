@@ -1,6 +1,0 @@
-release-assets/
-*.zip
-*.tar.gz
-*.7z
-.DS_Store
-Thumbs.db
