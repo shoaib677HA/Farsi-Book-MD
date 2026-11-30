@@ -1,0 +1,115 @@
+name: Build Portable & Electron Releases
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      portable_mode:
+        description: 'Portable build mode'
+        required: true
+        default: 'obfuscate'
+        type: choice
+        options:
+          - obfuscate
+          - plain
+
+permissions:
+  contents: write
+
+jobs:
+  build-portable:
+    name: Build Portable (Cross-Platform)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Ensure data directory exists
+        run: mkdir -p data
+
+      - name: Build portable package
+        run: |
+          if [ "${{ github.event.inputs.portable_mode }}" = "plain" ]; then
+            npm run build:portable:plain
+          else
+            npm run build:portable
+          fi
+
+      - name: Zip portable package
+        run: |
+          cd portable
+          zip -r ../Farsi-MD-Library-Portable.zip .
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Farsi-MD-Library-Portable
+          path: Farsi-MD-Library-Portable.zip
+
+  build-electron-win:
+    name: Build Electron Installer (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Ensure data directory exists
+        shell: pwsh
+        run: |
+          if (!(Test-Path -Path "data")) {
+            New-Item -ItemType Directory -Path "data" | Out-Null
+          }
+
+      - name: Build Windows Electron installer
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run build:electron:win
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Farsi-MD-Library-Windows-Setup
+          path: release/*.exe
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-portable, build-electron-win]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/Farsi-MD-Library-Portable/Farsi-MD-Library-Portable.zip
+            artifacts/Farsi-MD-Library-Windows-Setup/*.exe
+          generate_release_notes: true
