@@ -8,3 +8,4 @@ storage/
 backups/
 *.log
 .DS_Store
+books-github-repo/release-assets/

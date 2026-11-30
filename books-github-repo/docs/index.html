@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>کتابخانهٔ کتاب‌های Markdown — Farsi MD Books</title>
+  <meta name="description" content="مرکز دانلود دسته‌بندی‌شدهٔ کتاب‌های Markdown سازگار با برنامهٔ کتابخانه فارسی MD" />
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #121a30;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #eef2ff;
+      --muted: #9aa7c7;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --good: #34d399;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Vazirmatn', 'Segoe UI', Tahoma, sans-serif;
+      background: radial-gradient(circle at top right, #1b254b 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.75;
+      min-height: 100vh;
+    }
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 36px 20px 64px;
+    }
+    header {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 28px;
+      margin-bottom: 24px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.75rem;
+    }
+    p { margin: 0 0 12px; color: var(--muted); }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 16px;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.04);
+      cursor: pointer;
+    }
+    .btn.primary {
+      background: linear-gradient(135deg, var(--accent-2), var(--accent));
+      color: #06101f;
+      border: none;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+    .stat small { color: var(--muted); display: block; }
+    .stat strong { font-size: 1.4rem; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px 24px;
+      margin-bottom: 24px;
+    }
+    h2 { margin: 0 0 14px; font-size: 1.2rem; }
+    .search-box {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: rgba(0, 0, 0, 0.25);
+      color: var(--text);
+      font-size: 0.96rem;
+      margin-bottom: 14px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      text-align: right;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+      background: rgba(255, 255, 255, 0.06);
+      padding: 2px 6px;
+      border-radius: 6px;
+      direction: ltr;
+      display: inline-block;
+    }
+    .empty { color: var(--muted); padding: 14px 0; }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>کتابخانهٔ کتاب‌های Markdown</h1>
+      <p>مخزن اختصاصی دریافت دسته‌بندی‌شدهٔ کتاب‌های سازگار با نرم‌افزار <strong>کتابخانه فارسی MD</strong>. فایل‌ها برای پایداری و سرعت بالا در بخش Release Assets میزبانی می‌شوند.</p>
+      <div class="actions">
+        <a class="btn primary" id="releasesLink" href="https://github.com/shoaib677HA" target="_blank" rel="noopener">مشاهدهٔ همهٔ فایل‌ها در Releases</a>
+        <a class="btn" href="https://github.com/shoaib677HA/Farsi-Book-MD" target="_blank" rel="noopener">دریافت برنامهٔ کتابخوان (Farsi-Book-MD)</a>
+      </div>
+    </header>
+
+    <div class="stats">
+      <div class="stat"><small>تعداد دسته‌ها</small><strong id="statCategories">۰</strong></div>
+      <div class="stat"><small>تعداد کتاب‌ها</small><strong id="statBooks">۰</strong></div>
+      <div class="stat"><small>فایل‌های Markdown</small><strong id="statFiles">۰</strong></div>
+      <div class="stat"><small>حجم کل بسته‌ها</small><strong id="statSize">۰ مگابایت</strong></div>
+    </div>
+
+    <section>
+      <h2>دسته‌های قابل دانلود</h2>
+      <div id="categoriesContainer" class="empty">در حال بارگذاری اطلاعات…</div>
+    </section>
+
+    <section>
+      <h2>جست‌وجو در فهرست کتاب‌ها</h2>
+      <input id="searchInput" class="search-box" type="search" placeholder="نام کتاب، نویسنده یا دسته را بنویسید…" />
+      <div id="booksContainer" class="empty">هنوز فهرست کتاب‌ها تولید نشده است.</div>
+    </section>
+  </div>
+
+  <script>
+    const faDigits = (val) => String(val).replace(/\d/g, (d) => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+    const faNumber = (num) => faDigits(Number(num || 0).toLocaleString('en-US').replace(/,/g, '٬'));
+    const faSize = (bytes) => {
+      if (!bytes) return '۰ مگابایت';
+      if (bytes >= 1024 * 1024 * 1024) return faDigits((bytes / (1024 ** 3)).toFixed(2).replace('.', '٫')) + ' گیگابایت';
+      return faNumber(Math.max(1, Math.round(bytes / (1024 ** 2)))) + ' مگابایت';
+    };
+
+    const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    fetch('./catalog.json')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.repo) {
+          document.getElementById('releasesLink').href = `https://github.com/${data.repo}/releases`;
+        }
+        document.getElementById('statCategories').textContent = faNumber(data.totals?.categories);
+        document.getElementById('statBooks').textContent = faNumber(data.totals?.books);
+        document.getElementById('statFiles').textContent = faNumber(data.totals?.files);
+        document.getElementById('statSize').textContent = faSize(data.totals?.zipBytes);
+
+        const catBox = document.getElementById('categoriesContainer');
+        if (!data.categories?.length) {
+          catBox.textContent = 'هنوز اسکریپت آماده‌سازی روی پوشهٔ data اجرا نشده است. راهنمای PUBLISH_GUIDE.md را ببینید.';
+        } else {
+          catBox.innerHTML = `
+            <table>
+              <thead>
+                <tr><th>دسته</th><th>کتاب</th><th>فایل</th><th>حجم</th><th>دانلود</th><th>SHA-256</th></tr>
+              </thead>
+              <tbody>
+                ${data.categories.map((cat) => `
+                  <tr>
+                    <td>${esc(cat.name)}</td>
+                    <td>${faNumber(cat.bookCount)}</td>
+                    <td>${faNumber(cat.mdCount)}</td>
+                    <td>${faSize(cat.zipBytes)}</td>
+                    <td>${cat.assets.map((a, i) => `<a href="${esc(a.url)}">${cat.assets.length > 1 ? 'بخش ' + faDigits(i + 1) : 'دانلود'}</a>`).join(' · ')}</td>
+                    <td>${cat.assets.map((a) => `<code>${esc(a.sha256.slice(0, 12))}…</code>`).join(' ')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+        }
+
+        const books = Array.isArray(data.books) ? data.books : [];
+        const booksBox = document.getElementById('booksContainer');
+        const renderBooks = (query) => {
+          if (!books.length) {
+            booksBox.textContent = 'فهرستی ثبت نشده است.';
+            return;
+          }
+          const q = query.trim().toLowerCase();
+          const filtered = q
+            ? books.filter((b) =>
+                [b.title, b.author, b.category, b.path].some((v) => String(v || '').toLowerCase().includes(q))
+              )
+            : books;
+          const shown = filtered.slice(0, 100);
+          booksBox.innerHTML = `
+            <p>نمایش ${faNumber(shown.length)} از ${faNumber(filtered.length)} نتیجه</p>
+            <table>
+              <thead><tr><th>نام کتاب</th><th>نویسنده</th><th>دسته</th><th>جلد</th></tr></thead>
+              <tbody>
+                ${shown.map((b) => `
+                  <tr>
+                    <td>${esc(b.title)}</td>
+                    <td>${esc(b.author || '—')}</td>
+                    <td>${esc(b.category)}</td>
+                    <td>${esc(b.volume || '—')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+        };
+        renderBooks('');
+        document.getElementById('searchInput').addEventListener('input', (e) => renderBooks(e.target.value));
+      })
+      .catch(() => {
+        document.getElementById('categoriesContainer').textContent = 'خطا در خواندن catalog.json';
+      });
+  </script>
+</body>
+</html>
