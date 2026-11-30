@@ -15,6 +15,7 @@ import {
     type PanelId
 } from './server/config.js';
 import {
+    ensureLibraryDir,
     isSafeLibraryName,
     listLibraryFolders,
     listMarkdownFiles,
@@ -508,6 +509,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/create-folder' && req.method === 'POST') {
+        await ensureLibraryDir();
         const data = await readJsonBody<{ parent?: string; name?: string }>(req, 8 * 1024);
         const parentPath = resolveLibraryFolder(data.parent || '');
         const folderName = typeof data.name === 'string' ? data.name.trim() : '';
@@ -519,6 +521,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             throw new HttpError('مسیر پوشه معتبر نیست.');
         }
         try {
+            await fs.promises.mkdir(parentPath, { recursive: true });
             await fs.promises.mkdir(folderPath);
         } catch (error) {
             const code = (error as NodeJS.ErrnoException).code;
@@ -531,6 +534,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/add-book' && req.method === 'POST') {
+        await ensureLibraryDir();
         const data = await readJsonBody<{
             folder?: string;
             filename?: string;

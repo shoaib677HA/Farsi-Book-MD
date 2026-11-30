@@ -18,7 +18,7 @@ if (!['--obfuscate', '--plain'].includes(mode)) {
     throw new Error('روش ساخت را مشخص کنید: --obfuscate یا --plain');
 }
 
-for (const requiredPath of ['server.mjs', 'dist', 'data']) {
+for (const requiredPath of ['server.mjs', 'dist']) {
     if (!fs.existsSync(path.join(root, requiredPath))) {
         throw new Error(`ابتدا خروجی ساخت را ایجاد کنید؛ مسیر پیدا نشد: ${requiredPath}`);
     }
@@ -28,7 +28,14 @@ fs.mkdirSync(output, { recursive: true });
 fs.rmSync(path.join(output, 'dist'), { recursive: true, force: true });
 fs.copyFileSync(path.join(root, 'server.mjs'), path.join(output, 'server.mjs'));
 copyDirectory(path.join(root, 'dist'), path.join(output, 'dist'));
-copyDirectory(path.join(root, 'data'), path.join(output, 'data'));
+
+const sourceDataDir = path.join(root, 'data');
+const outputDataDir = path.join(output, 'data');
+if (fs.existsSync(sourceDataDir)) {
+    copyDirectory(sourceDataDir, outputDataDir);
+} else {
+    fs.mkdirSync(outputDataDir, { recursive: true });
+}
 fs.mkdirSync(path.join(output, 'storage'), { recursive: true });
 
 const sourceSettings = path.join(root, 'storage', 'settings.json');

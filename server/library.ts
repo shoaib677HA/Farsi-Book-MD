@@ -306,7 +306,12 @@ export function readFrontmatterOnly(filePath: string): Promise<Record<string, un
     });
 }
 
+export async function ensureLibraryDir(directory = LIBRARY_DIR): Promise<void> {
+    await fs.promises.mkdir(directory, { recursive: true });
+}
+
 export async function listMarkdownFiles(directory = LIBRARY_DIR, relativeDirectory = ''): Promise<string[]> {
+    if (directory === LIBRARY_DIR) await ensureLibraryDir(directory);
     const entries = await fs.promises.readdir(directory, { withFileTypes: true });
     const nested = await Promise.all(
         entries.map(async (entry) => {
@@ -323,6 +328,7 @@ export async function listLibraryFolders(
     directory = LIBRARY_DIR,
     relativeDirectory = ''
 ): Promise<string[]> {
+    if (directory === LIBRARY_DIR) await ensureLibraryDir(directory);
     const entries = await fs.promises.readdir(directory, { withFileTypes: true });
     const folders: string[] = [];
     for (const entry of entries) {

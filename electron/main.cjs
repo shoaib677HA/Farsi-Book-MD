@@ -148,6 +148,10 @@ async function listFiles(directory, base = '') {
  * reports the real numbers while it happens.
  */
 async function seedLibrary(seedDirectory, libraryDirectory) {
+    await fs.promises.mkdir(libraryDirectory, { recursive: true });
+    const files = await listFiles(seedDirectory);
+    if (!files.length) return;
+
     const splash = new BrowserWindow({
         width: 420,
         height: 190,
@@ -161,7 +165,6 @@ async function seedLibrary(seedDirectory, libraryDirectory) {
     splash.once('ready-to-show', () => splash.show());
     await splash.loadURL(splashPage());
 
-    const files = await listFiles(seedDirectory);
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
     let copiedBytes = 0;
     let lastUpdate = 0;
@@ -300,10 +303,15 @@ async function startApplication() {
         if (!fs.existsSync(libraryDir) && fs.existsSync(seedLibraryDir)) {
             await seedLibrary(seedLibraryDir, libraryDir);
         }
+        fs.mkdirSync(libraryDir, { recursive: true });
         process.env.LIBRARY_DIR = libraryDir;
+    } else {
+        fs.mkdirSync(process.env.LIBRARY_DIR, { recursive: true });
     }
     process.env.APP_STORAGE_DIR = process.env.APP_STORAGE_DIR || path.join(userData, 'storage');
     process.env.APP_BACKUP_DIR = process.env.APP_BACKUP_DIR || path.join(userData, 'backups');
+    fs.mkdirSync(process.env.APP_STORAGE_DIR, { recursive: true });
+    fs.mkdirSync(process.env.APP_BACKUP_DIR, { recursive: true });
     process.env.APP_NO_BROWSER = '1';
     process.env.HOST = process.env.HOST || '127.0.0.1';
 

@@ -22,7 +22,9 @@ const defaultLibraryDir = process.env.LIBRARY_DIR
     ? path.resolve(process.env.LIBRARY_DIR)
     : fs.existsSync(localLibrary)
         ? localLibrary
-        : siblingLibrary;
+        : fs.existsSync(siblingLibrary)
+            ? siblingLibrary
+            : localLibrary;
 
 /**
  * Home of the data-location pointer. It always lives next to the current

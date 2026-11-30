@@ -61,6 +61,7 @@ jobs:
         with:
           name: Farsi-MD-Library-Portable
           path: Farsi-MD-Library-Portable.zip
+          if-no-files-found: error
 
   build-electron-win:
     name: Build Electron Installer (Windows)
@@ -87,6 +88,8 @@ jobs:
       - name: Build Windows Electron installer
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          CSC_LINK: ''
+          WIN_CSC_LINK: ''
         run: npm run build:electron:win
 
       - name: Upload Windows installer artifact
@@ -94,6 +97,7 @@ jobs:
         with:
           name: Farsi-MD-Library-Windows-Setup
           path: release/*.exe
+          if-no-files-found: error
 
   release:
     name: Publish GitHub Release

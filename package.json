@@ -14,7 +14,7 @@
     "dev:client": "vite",
     "build": "npm run build:server && vite build",
     "build:server": "esbuild server.ts --bundle --platform=node --format=esm --target=node20 --external:vite --banner:js=\"import { createRequire as __bundleCreateRequire } from 'node:module'; var require = __bundleCreateRequire(import.meta.url);\" --outfile=server.mjs",
-    "build:electron:win": "npm run build && electron-builder --win nsis",
+    "build:electron:win": "npm run build && node -e \"require('node:fs').mkdirSync('data',{recursive:true})\" && electron-builder --win nsis",
     "electron": "electron .",
     "build:portable": "npm run build && node scripts/build-portable.mjs --obfuscate",
     "build:portable:plain": "npm run build && node scripts/build-portable.mjs --plain",
@@ -78,6 +78,7 @@
           ]
         }
       ],
+      "executableName": "Farsi-MD-Library",
       "icon": "build/icon.ico",
       "legalTrademarks": "کتابخانه فارسی MD",
       "requestedExecutionLevel": "asInvoker",
@@ -93,7 +94,8 @@
       "shortcutName": "کتابخانه فارسی MD",
       "uninstallDisplayName": "کتابخانه فارسی MD",
       "runAfterFinish": true,
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "warningsAsErrors": false
     },
     "electronFuses": {
       "runAsNode": false,
