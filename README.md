@@ -29,6 +29,22 @@
 
 ---
 
+## دانلود کتاب‌ها
+
+مجموعهٔ کتاب‌ها (شامل تمام کتاب‌های **مکتبه شامله** و وب‌سایت **درر** به زبان عربی) از دو مسیر زیر قابل دریافت و دانلود است و پس از دانلود می‌توانید فایل‌های Markdown آن‌ها را در پوشهٔ `data/` قرار دهید:
+
+### ۱. گوگل درایو (Google Drive)
+
+- [پوشهٔ  کتاب‌ها وبسایت درر نت به زبان عربی در گوگل درایو](https://drive.google.com/drive/folders/1j9NuUM9v1w0KZHz6kj7ZtN5QnNOYUZC9?usp=sharing)
+- [پوشهٔ کتاب ها مکتبه شامله به زبان عربی در گوگل درایو](https://drive.google.com/drive/folders/166rJsjVJsHjauYycVpI6At8uMFX0sJ5i?usp=sharing)
+
+### ۲. کانال تلگرام
+
+- شناسهٔ کانال: [`@shamelafarsi`](https://t.me/shamelafarsi)
+- پیوند مستقیم: https://t.me/shamelafarsi
+
+---
+
 ## پیش‌نیازها
 
 - **Node.js** نسخهٔ `20.19` یا بالاتر
@@ -132,9 +148,6 @@ npm run build:portable:plain
 #### نحوهٔ ساخت و تست نسخهٔ Electron
 
 ```bash
-# اجرای آزمایشی پوستهٔ دسکتاپ Electron در محیط توسعه (پس از ساخت نسخهٔ تولید)
-npm run build && npm run electron
-
 # ساخت فایل نصاب نهایی ویندوز (.exe) در پوشهٔ release/
 npm run build:electron:win
 ```
