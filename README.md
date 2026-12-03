@@ -37,6 +37,7 @@
 
 - [پوشهٔ  کتاب‌ها وبسایت درر نت به زبان عربی در گوگل درایو](https://drive.google.com/drive/folders/1j9NuUM9v1w0KZHz6kj7ZtN5QnNOYUZC9?usp=sharing)
 - [پوشهٔ کتاب ها مکتبه شامله به زبان عربی در گوگل درایو](https://drive.google.com/drive/folders/166rJsjVJsHjauYycVpI6At8uMFX0sJ5i?usp=sharing)
+- [پوشهٔ کتاب ها کتابخانه قلم (وبسایت قلم) به زبان عربی در گوگل درایو](https://drive.google.com/file/d/1Ff_PMHYMcdqPdLsHpvQtL97TlpVV8qrF/view?usp=sharing)
 
 ### ۲. کانال تلگرام
 
