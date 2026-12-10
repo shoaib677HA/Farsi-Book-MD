@@ -9,7 +9,7 @@ import {
     type FunctionDeclaration,
     type Part
 } from '@google/genai';
-import { LIBRARY_DIR, STORAGE_DIR } from './config.js';
+import { getLibraryDir, STORAGE_DIR } from './config.js';
 import { createBookSnapshot } from './backups.js';
 import { HttpError } from './http.js';
 import {
@@ -23,6 +23,8 @@ import { getLibrarySnapshot, invalidateCachedBook } from './library-index.js';
 import { searchRagIndex, validateHttpEndpoint } from './rag.js';
 import { getTranslationJob, getTranslationQueue, startTranslation } from './translate.js';
 import { readTranslateConfig } from './translate-config.js';
+import { readAppSettings } from './settings.js';
+import { embedImagesInMarkdown } from './embed-images.js';
 
 export type ChatProviderId = 'gemini' | 'ollama' | 'openai';
 export type ChatAnswerMode = 'rag' | 'tools';
@@ -1064,14 +1066,20 @@ async function executeChatTool(
             }
 
             const targetPath = resolveBookPath(targetFilename);
-            if (!targetPath || !targetPath.startsWith(LIBRARY_DIR + path.sep)) {
+            if (!targetPath || !targetPath.startsWith(getLibraryDir() + path.sep)) {
                 throw new Error('مسیر فایل مقصد معتبر نیست.');
             }
+
+            const appSettings = await readAppSettings();
+            const processedBody =
+                appSettings.media?.embedExternalImages !== false
+                    ? (await embedImagesInMarkdown(body, { skipFrontmatter: false })).content
+                    : body;
 
             const finalContent =
                 (sourceHasBom ? '\uFEFF' : '') +
                 serializeBookFrontmatter(mergedMeta, sourceNewline, targetFilename) +
-                body.replace(/\r?\n/g, sourceNewline);
+                processedBody.replace(/\r?\n/g, sourceNewline);
 
             await atomicWriteBook(targetPath, finalContent);
             invalidateCachedBook(targetFilename);
@@ -1149,7 +1157,12 @@ async function executeChatTool(
             );
 
             const hasBom = raw.charCodeAt(0) === 0xfeff;
-            const joinedBody = nextPages.join('\n\n---\n\n').replace(/\r?\n/g, parsed.newline);
+            const appSettings = await readAppSettings();
+            let joinedBody = nextPages.join('\n\n---\n\n');
+            if (appSettings.media?.embedExternalImages !== false) {
+                joinedBody = (await embedImagesInMarkdown(joinedBody, { skipFrontmatter: false })).content;
+            }
+            joinedBody = joinedBody.replace(/\r?\n/g, parsed.newline);
             const updatedContent =
                 (hasBom ? '\uFEFF' : '') +
                 serializeBookFrontmatter(meta, parsed.newline, filename) +

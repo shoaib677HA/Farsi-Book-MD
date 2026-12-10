@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
-import type { BookContentPayload, BookMetadata, BookSummary } from '../types';
+import type { AddBookResult, BookContentPayload, BookMetadata, BookSummary } from '../types';
 
 export interface LibraryState {
     books: BookSummary[];
@@ -12,7 +12,7 @@ export interface LibraryState {
     ensureContent: (book: BookSummary) => Promise<BookContentPayload>;
     saveMetadata: (book: BookSummary, frontmatter: BookMetadata) => Promise<BookMetadata>;
     createFolder: (parent: string, name: string) => Promise<string>;
-    addBook: (folder: string, filename: string, content: string) => Promise<void>;
+    addBook: (folder: string, filename: string, content: string) => Promise<AddBookResult>;
     invalidateContent: (filename?: string) => void;
 }
 
@@ -96,8 +96,9 @@ export function useLibrary(): LibraryState {
     }, []);
 
     const addBook = useCallback(async (folder: string, filename: string, content: string) => {
-        await api.addBook(folder, filename, content);
+        const result = await api.addBook(folder, filename, content);
         await load(false);
+        return result;
     }, [load]);
 
     const refresh = useCallback(async () => {

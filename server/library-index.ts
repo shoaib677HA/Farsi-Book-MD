@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIBRARY_DIR, STORAGE_DIR } from './config.js';
+import { getLibraryDir, STORAGE_DIR } from './config.js';
 import {
     listLibraryFolders,
     listMarkdownFiles,
@@ -73,10 +73,11 @@ async function loadCache(): Promise<void> {
         try {
             const raw = await fs.promises.readFile(INDEX_FILE, 'utf8');
             const parsed = JSON.parse(raw) as Partial<IndexFileShape>;
+            const libraryDir = getLibraryDir();
             if (
                 parsed &&
                 parsed.version === INDEX_VERSION &&
-                parsed.libraryDir === LIBRARY_DIR &&
+                parsed.libraryDir === libraryDir &&
                 parsed.books &&
                 typeof parsed.books === 'object'
             ) {
@@ -118,7 +119,7 @@ async function saveCache(): Promise<void> {
     dirty = false;
     const payload: IndexFileShape = {
         version: INDEX_VERSION,
-        libraryDir: LIBRARY_DIR,
+        libraryDir: getLibraryDir(),
         savedAt: new Date().toISOString(),
         books: Object.fromEntries(cache)
     };
@@ -145,9 +146,10 @@ async function scan(): Promise<LibrarySnapshot> {
         }
     }
 
+    const libraryDir = getLibraryDir();
     let freshReads = 0;
     const books = await mapLimit(files, SCAN_CONCURRENCY, async (filename): Promise<BookSummary | null> => {
-        const filePath = path.resolve(LIBRARY_DIR, ...filename.split('/'));
+        const filePath = path.resolve(libraryDir, ...filename.split('/'));
         try {
             const stat = await fs.promises.stat(filePath);
             if (!stat.isFile()) return null;
@@ -196,7 +198,7 @@ async function scan(): Promise<LibrarySnapshot> {
     const snapshot: LibrarySnapshot = {
         books: present,
         folders,
-        libraryDir: LIBRARY_DIR,
+        libraryDir,
         etag,
         scannedAt: new Date().toISOString()
     };
@@ -231,6 +233,7 @@ export function invalidateCachedBook(filename: string): void {
 }
 
 export function invalidateAllCachedBooks(): void {
+    latest = null;
     if (!cache) return;
     cache.clear();
     dirty = true;

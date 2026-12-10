@@ -10,21 +10,31 @@ export interface PanelLayout {
     maximized: boolean;
 }
 
+export interface MediaSettings {
+    embedExternalImages: boolean;
+}
+
 export interface AppSettings {
     panelLayouts: Partial<Record<PanelId, PanelLayout>>;
     panelStyle: { cornerRadius?: number };
     panels?: Partial<Record<PanelId, { open: boolean; minimized: boolean }>>;
+    media?: MediaSettings;
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
 
 export async function readAppSettings(): Promise<AppSettings> {
+    const defaultMedia: MediaSettings = { embedExternalImages: true };
     try {
         const contents = await fs.promises.readFile(SETTINGS_FILE, 'utf8');
         const settings = JSON.parse(contents);
         if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-            return { panelLayouts: {}, panelStyle: {} };
+            return { panelLayouts: {}, panelStyle: {}, media: defaultMedia };
         }
+        const rawMedia =
+            settings.media && typeof settings.media === 'object' && !Array.isArray(settings.media)
+                ? (settings.media as Record<string, unknown>)
+                : {};
         return {
             panelLayouts:
                 settings.panelLayouts && typeof settings.panelLayouts === 'object'
@@ -35,10 +45,13 @@ export async function readAppSettings(): Promise<AppSettings> {
                     ? settings.panelStyle
                     : {},
             panels:
-                settings.panels && typeof settings.panels === 'object' ? settings.panels : {}
+                settings.panels && typeof settings.panels === 'object' ? settings.panels : {},
+            media: {
+                embedExternalImages: rawMedia.embedExternalImages !== false
+            }
         };
     } catch {
-        return { panelLayouts: {}, panelStyle: {} };
+        return { panelLayouts: {}, panelStyle: {}, media: defaultMedia };
     }
 }
 

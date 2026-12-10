@@ -1,4 +1,5 @@
 import type {
+    AddBookResult,
     BatchMetadataChanges,
     BatchMetadataResult,
     BatchReplaceOptions,
@@ -6,6 +7,7 @@ import type {
     BilingualDisplayMode,
     BookContentPayload,
     BookMetadata,
+    BrowseFolderResult,
     ChatAnswerMode,
     ChatBootstrapPayload,
     ChatModelId,
@@ -13,13 +15,17 @@ import type {
     ChatRoleId,
     ChatSendResponse,
     ChatSessionPublic,
+    ConfirmLibraryResult,
     DataLocationInfo,
+    DirListingPayload,
+    EmbedImagesResult,
     ExportFormat,
     GeminiPlan,
     GlossaryDiscoveryResult,
     LibraryPayload,
     LibraryReport,
     LocalModelsPayload,
+    MediaSettings,
     PanelId,
     PanelLayout,
     QueuedBookJob,
@@ -29,6 +35,7 @@ import type {
     SearchOptions,
     SearchStreamEvent,
     Snapshot,
+    SwitchLibraryResult,
     TranslateConfigPayload,
     TranslateConfigPublic,
     TranslateEngineId,
@@ -145,14 +152,21 @@ export const api = {
         }),
 
     saveContent: (filename: string, content: string, revision: string) =>
-        post<{ success: boolean; revision: string; frontmatter: BookMetadata }>('/api/save-content', {
+        post<{
+            success: boolean;
+            revision: string;
+            content?: string;
+            embeddedImages?: number;
+            failedImages?: number;
+            frontmatter: BookMetadata;
+        }>('/api/save-content', {
             filename,
             content,
             revision
         }),
 
     addBook: (folder: string, filename: string, content: string) =>
-        post<{ success: boolean; filename: string }>('/api/add-book', {
+        post<AddBookResult>('/api/add-book', {
             folder,
             filename,
             content
@@ -166,6 +180,7 @@ export const api = {
             panelLayouts: Partial<Record<PanelId, PanelLayout>>;
             panelStyle: { cornerRadius?: number };
             panels?: Partial<Record<PanelId, { open: boolean; minimized: boolean }>>;
+            media?: MediaSettings;
         }>('/api/settings'),
 
     savePanelLayout: (panel: PanelId, layout: PanelLayout) =>
@@ -173,6 +188,12 @@ export const api = {
 
     savePanelStyle: (cornerRadius: number) =>
         post<{ success: boolean }>('/api/settings', { panelStyle: { cornerRadius } }),
+
+    saveMediaSettings: (media: MediaSettings) =>
+        post<{ success: boolean }>('/api/settings', { media }),
+
+    embedLibraryImages: (files?: string[]) =>
+        post<EmbedImagesResult>('/api/embed-images', files?.length ? { files } : {}),
 
     savePanelsState: (panels: Partial<Record<PanelId, { open: boolean; minimized: boolean }>>) =>
         post<{ success: boolean }>('/api/settings', { panels }),
@@ -333,6 +354,31 @@ export const api = {
     location: () => request<DataLocationInfo>('/api/location'),
 
     setLocation: (root: string, move: boolean) => post<RelocateResult>('/api/location', { root, move }),
+
+    browseFolder: (initialDir?: string, title?: string) =>
+        post<BrowseFolderResult>('/api/location/browse', {
+            ...(initialDir ? { initialDir } : {}),
+            ...(title ? { title } : {})
+        }),
+
+    openFolderInOs: (targetPath?: string) =>
+        post<{ supported: boolean; opened: boolean; path: string; reason?: string }>(
+            '/api/location/open',
+            targetPath ? { path: targetPath } : {}
+        ),
+
+    listDirs: (targetPath = '') =>
+        request<DirListingPayload>(
+            `/api/location/dirs${targetPath ? `?path=${encodeURIComponent(targetPath)}` : ''}`
+        ),
+
+    mkdirAt: (parent: string, name: string) =>
+        post<{ success: boolean; path: string; name: string }>('/api/location/mkdir', { parent, name }),
+
+    setLibraryFolder: (libraryDir: string, move = false) =>
+        post<SwitchLibraryResult>('/api/location/library', { libraryDir, move }),
+
+    confirmLibraryLocation: () => post<ConfirmLibraryResult>('/api/location/confirm', {}),
 
     chatBootstrap: () => request<ChatBootstrapPayload>('/api/chat/config'),
 

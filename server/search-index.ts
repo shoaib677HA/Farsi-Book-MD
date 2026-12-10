@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIBRARY_DIR, STORAGE_DIR } from './config.js';
+import { getLibraryDir, STORAGE_DIR } from './config.js';
 import { listMarkdownFiles } from './library.js';
 import { getLibrarySnapshot } from './library-index.js';
 import { mapLimit, yieldToEventLoop } from './concurrency.js';
@@ -65,7 +65,7 @@ interface IndexState {
 const state: IndexState = {
     manifest: {
         version: INDEX_VERSION,
-        libraryDir: LIBRARY_DIR,
+        libraryDir: getLibraryDir(),
         bitFileSize: 0,
         savedAt: '',
         books: {}
@@ -199,7 +199,7 @@ async function saveManifest(): Promise<void> {
             tempPath,
             JSON.stringify({
                 version: INDEX_VERSION,
-                libraryDir: LIBRARY_DIR,
+                libraryDir: getLibraryDir(),
                 bitFileSize: state.manifest.bitFileSize,
                 savedAt: new Date().toISOString(),
                 books: state.manifest.books
@@ -216,19 +216,20 @@ async function loadIndex(): Promise<void> {
     if (state.loaded) return;
     if (loadPromise) return loadPromise;
     loadPromise = (async () => {
+        const libraryDir = getLibraryDir();
         try {
             const raw = await fs.promises.readFile(MANIFEST_FILE, 'utf8');
             const parsed = JSON.parse(raw) as Partial<ManifestShape>;
             if (
                 parsed &&
                 parsed.version === INDEX_VERSION &&
-                parsed.libraryDir === LIBRARY_DIR &&
+                parsed.libraryDir === libraryDir &&
                 parsed.books &&
                 typeof parsed.books === 'object'
             ) {
                 state.manifest = {
                     version: INDEX_VERSION,
-                    libraryDir: LIBRARY_DIR,
+                    libraryDir,
                     bitFileSize: Number(parsed.bitFileSize) || 0,
                     savedAt: String(parsed.savedAt || ''),
                     books: parsed.books
@@ -286,7 +287,7 @@ function enqueueAppend(bytes: Buffer): Promise<number> {
 }
 
 async function indexOne(filename: string, size: number, mtimeMs: number): Promise<void> {
-    const filePath = path.resolve(LIBRARY_DIR, ...filename.split('/'));
+    const filePath = path.resolve(getLibraryDir(), ...filename.split('/'));
     const content = await fs.promises.readFile(filePath, 'utf8');
     const bodyStart = stripFrontmatterOffset(content);
     const { bytes, hashes } = buildBitset(distinctTokens(content));
@@ -594,4 +595,19 @@ export async function flushSearchIndex(): Promise<void> {
         saveTimer = null;
     }
     await saveManifest();
+}
+
+export function resetSearchIndex(): void {
+    state.manifest = {
+        version: INDEX_VERSION,
+        libraryDir: getLibraryDir(),
+        bitFileSize: 0,
+        savedAt: '',
+        books: {}
+    };
+    state.buffer = null;
+    state.loaded = false;
+    state.total = 0;
+    state.indexed = 0;
+    dirty = false;
 }

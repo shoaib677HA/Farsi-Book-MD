@@ -1,9 +1,12 @@
 import { useState } from 'react';
+import { api } from '../../lib/api';
 import { cn, faBytes, faNumber } from '../../lib/format';
 import { BILINGUAL_DISPLAY_OPTIONS, FONT_OPTIONS, THEME_OPTIONS } from '../../hooks/useSettings';
-import type { BilingualSettings, ThemeName } from '../../types';
+import type { BilingualSettings, EmbedImagesResult, LibraryInspectInfo, ThemeName } from '../../types';
+import { FolderBrowserModal } from '../dialogs/FolderBrowserModal';
 import { Icon, type IconName } from '../icons';
-import { Button, Field, TextInput } from '../ui/Controls';
+import { Button, Field, TextInput, Toggle } from '../ui/Controls';
+import { Modal } from '../ui/Modal';
 import { BilingualStyleSection } from './BilingualStyleSection';
 import { DataFolderSection } from './DataFolderSection';
 import { TranslationSettingsSection } from './TranslationSettingsSection';
@@ -18,14 +21,18 @@ interface SettingsPanelProps {
     folders: string[];
     bookCount: number;
     libraryBytes: number;
+    embedImages: boolean;
     onTheme: (theme: ThemeName) => void;
     onFont: (font: string) => void;
     onZoom: (zoom: number) => void;
     onCornerRadius: (value: number) => void;
     onBilingual: (value: BilingualSettings) => void;
     onResetBilingual: () => void;
+    onEmbedImages: (enabled: boolean) => Promise<void>;
+    onImagesEmbedded: (result: EmbedImagesResult) => Promise<void>;
     onAddBook: () => void;
     onCreateFolder: (parent: string, name: string) => Promise<unknown>;
+    onLibraryFolderChanged: () => Promise<void>;
     notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -58,20 +65,113 @@ export function SettingsPanel({
     folders,
     bookCount,
     libraryBytes,
+    embedImages,
     onTheme,
     onFont,
     onZoom,
     onCornerRadius,
     onBilingual,
     onResetBilingual,
+    onEmbedImages,
+    onImagesEmbedded,
     onAddBook,
     onCreateFolder,
+    onLibraryFolderChanged,
     notify
 }: SettingsPanelProps) {
     const [tab, setTab] = useState<SettingsTab>('appearance');
     const [folderParent, setFolderParent] = useState('');
     const [folderName, setFolderName] = useState('');
+    const [folderDrawerOpen, setFolderDrawerOpen] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [embedBusy, setEmbedBusy] = useState(false);
+    const [embedSummary, setEmbedSummary] = useState<string>('');
+    const [pickingFolder, setPickingFolder] = useState(false);
+    const [openingOs, setOpeningOs] = useState(false);
+    const [fallbackBrowserOpen, setFallbackBrowserOpen] = useState(false);
+    const [pendingLibraryPath, setPendingLibraryPath] = useState<string | null>(null);
+    const [pendingInspect, setPendingInspect] = useState<LibraryInspectInfo | null>(null);
+    const [moveBooksOnSwitch, setMoveBooksOnSwitch] = useState(false);
+    const [switchBusy, setSwitchBusy] = useState(false);
+
+    const handleBrowseLibraryFolder = async () => {
+        setPickingFolder(true);
+        try {
+            const result = await api.browseFolder(libraryDir || undefined, 'انتخاب پوشهٔ کتابخانه');
+            if (!result.supported) {
+                setFallbackBrowserOpen(true);
+                return;
+            }
+            if (result.cancelled || !result.path) return;
+            if (result.path === libraryDir) {
+                notify('همین پوشه در حال حاضر به‌عنوان کتابخانه فعال است.', 'info');
+                return;
+            }
+            setPendingLibraryPath(result.path);
+            setPendingInspect(result.inspect ?? null);
+            setMoveBooksOnSwitch(false);
+        } catch (error) {
+            notify(error instanceof Error ? error.message : 'باز کردن فایل منیجر انجام نشد.', 'error');
+        } finally {
+            setPickingFolder(false);
+        }
+    };
+
+    const handleFallbackSelect = async (selectedPath: string) => {
+        setFallbackBrowserOpen(false);
+        if (selectedPath === libraryDir) {
+            notify('همین پوشه در حال حاضر به‌عنوان کتابخانه فعال است.', 'info');
+            return;
+        }
+        setPendingLibraryPath(selectedPath);
+        setMoveBooksOnSwitch(false);
+        try {
+            const listing = await api.listDirs(selectedPath);
+            setPendingInspect({
+                path: listing.path,
+                exists: true,
+                booksCount: listing.booksCount,
+                foldersCount: listing.foldersCount
+            });
+        } catch {
+            setPendingInspect(null);
+        }
+    };
+
+    const handleConfirmSwitch = async () => {
+        if (!pendingLibraryPath) return;
+        setSwitchBusy(true);
+        try {
+            const res = await api.setLibraryFolder(pendingLibraryPath, moveBooksOnSwitch);
+            setPendingLibraryPath(null);
+            setPendingInspect(null);
+            await onLibraryFolderChanged();
+            notify(
+                res.moved
+                    ? `کتاب‌ها منتقل شدند و پوشهٔ کتابخانه روی مسیر تازه فعال شد.`
+                    : `پوشهٔ کتابخانه با موفقیت تغییر کرد (${faNumber(res.booksCount)} کتاب بارگذاری شد).`,
+                'success'
+            );
+        } catch (error) {
+            notify(error instanceof Error ? error.message : 'تغییر پوشهٔ کتابخانه انجام نشد.', 'error');
+        } finally {
+            setSwitchBusy(false);
+        }
+    };
+
+    const handleOpenInOs = async () => {
+        setOpeningOs(true);
+        try {
+            const res = await api.openFolderInOs(libraryDir || undefined);
+            if (!res.supported) {
+                notify('در محیط وب بدون رابط دسکتاپ امکان باز کردن فایل منیجر نیست.', 'info');
+            }
+        } catch (error) {
+            notify(error instanceof Error ? error.message : 'باز کردن پوشه انجام نشد.', 'error');
+        } finally {
+            setOpeningOs(false);
+        }
+    };
 
     const createFolder = async () => {
         if (!folderName.trim()) {
@@ -87,6 +187,55 @@ export function SettingsPanel({
             notify(error instanceof Error ? error.message : 'ساخت پوشه انجام نشد.', 'error');
         } finally {
             setBusy(false);
+        }
+    };
+
+    const toggleEmbedImages = async (next: boolean) => {
+        try {
+            await onEmbedImages(next);
+            setEmbedSummary('');
+            notify(
+                next
+                    ? 'امبدسازی خودکار عکس‌های لینک‌دار (Base64) روشن شد.'
+                    : 'امبدسازی عکس‌ها خاموش شد؛ لینک عکس‌ها تغییر نخواهند کرد.',
+                'info'
+            );
+        } catch (error) {
+            notify(error instanceof Error ? error.message : 'ذخیرهٔ تنظیم انجام نشد.', 'error');
+        }
+    };
+
+    const runLibraryImageEmbed = async () => {
+        if (!embedImages) {
+            notify('گزینهٔ امبدسازی عکس‌ها در تنظیمات خاموش است.', 'info');
+            return;
+        }
+        setEmbedBusy(true);
+        setEmbedSummary('');
+        try {
+            const result = await api.embedLibraryImages();
+            await onImagesEmbedded(result);
+            if (result.updatedBooks > 0) {
+                const msg =
+                    `در ${faNumber(result.updatedBooks)} کتاب، ${faNumber(result.embeddedImages)} عکس به‌صورت Base64 امبد شد` +
+                    (result.failedImages ? ` (${faNumber(result.failedImages)} لینک قابل دریافت نبود).` : '.');
+                setEmbedSummary(msg);
+                notify(msg, 'success');
+            } else if (result.failedImages > 0) {
+                const msg = `کتاب‌ها بررسی شدند، اما دریافت ${faNumber(result.failedImages)} لینک عکس ناموفق بود.`;
+                setEmbedSummary(msg);
+                notify(msg, 'info');
+            } else {
+                const msg = 'همهٔ کتاب‌ها بررسی شدند؛ لینک عکسِ امبدنشده‌ای پیدا نشد.';
+                setEmbedSummary(msg);
+                notify(msg, 'info');
+            }
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : 'امبدسازی عکس‌های کتابخانه انجام نشد.';
+            setEmbedSummary(msg);
+            notify(msg, 'error');
+        } finally {
+            setEmbedBusy(false);
         }
     };
 
@@ -252,68 +401,243 @@ export function SettingsPanel({
             </div>
 
             <div className="settings-group" role="tabpanel" aria-label="کتابخانه و داده" hidden={tab !== 'library'}>
-                <section className="settings-section">
-                    <h3 className="settings-section__title">
-                        <Icon name="books" size={16} /> مدیریت کتابخانه
-                    </h3>
+                <section className="settings-section library-hub" aria-label="مدیریت کتابخانه">
+                    <div className="library-hub__head">
+                        <div className="library-hub__title-group">
+                            <span className="library-hub__icon">
+                                <Icon name="books" size={18} />
+                            </span>
+                            <div>
+                                <h3 className="library-hub__title">مدیریت کتابخانه</h3>
+                                <p className="library-hub__subtitle">مسیر فعال کتاب‌ها، وضعیت مجموعه و سازمان‌دهی پوشه‌ها</p>
+                            </div>
+                        </div>
+                        <span className="library-hub__status">
+                            <span className="library-hub__status-dot" aria-hidden="true" />
+                            متصل
+                        </span>
+                    </div>
+
                     <div className="library-facts">
-                        <div>
+                        <div className="library-fact-card">
+                            <span className="library-fact-card__icon">
+                                <Icon name="book" size={14} />
+                            </span>
                             <strong>{faNumber(bookCount)}</strong>
                             <span>کتاب</span>
                         </div>
-                        <div>
+                        <div className="library-fact-card">
+                            <span className="library-fact-card__icon">
+                                <Icon name="folder" size={14} />
+                            </span>
                             <strong>{faNumber(folders.length)}</strong>
                             <span>پوشه</span>
                         </div>
-                        <div>
+                        <div className="library-fact-card">
+                            <span className="library-fact-card__icon">
+                                <Icon name="layers" size={14} />
+                            </span>
                             <strong>{faBytes(libraryBytes)}</strong>
                             <span>حجم کتابخانه</span>
                         </div>
                     </div>
-                    <p className="library-path" title={libraryDir}>
-                        <Icon name="folder" size={14} />
-                        <span dir="ltr">{libraryDir || '—'}</span>
-                    </p>
 
-                    <div className="settings-actions">
-                        <Button variant="primary" size="sm" icon="plus" onClick={onAddBook}>
+                    <div className="library-folder-card">
+                        <div className="library-folder-card__head">
+                            <span className="library-folder-card__label">
+                                <Icon name="folder" size={14} />
+                                پوشهٔ فعال کتابخانه
+                            </span>
+                            <span className="library-folder-card__hint">تغییر آنی بدون نیاز به راه‌اندازی مجدد</span>
+                        </div>
+                        <div className="library-path" title={libraryDir}>
+                            <Icon name="folder" size={14} />
+                            <span dir="ltr">{libraryDir || '—'}</span>
+                        </div>
+                        <div className="library-folder-card__actions">
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                icon="folder"
+                                disabled={pickingFolder}
+                                onClick={() => void handleBrowseLibraryFolder()}
+                            >
+                                {pickingFolder ? 'در حال باز کردن فایل منیجر…' : 'انتخاب پوشه از فایل منیجر'}
+                            </Button>
+                            <Button
+                                variant="soft"
+                                size="sm"
+                                icon="external"
+                                disabled={openingOs || !libraryDir}
+                                onClick={() => void handleOpenInOs()}
+                            >
+                                {openingOs ? 'در حال باز کردن…' : 'باز کردن در فایل منیجر'}
+                            </Button>
+                        </div>
+                    </div>
+
+                    <div className="library-hub__actions">
+                        <Button variant="soft" size="sm" icon="plus" onClick={onAddBook}>
                             افزودن کتاب
                         </Button>
-                        <Button variant="soft" size="sm" icon="folder" onClick={() => setFolderName('')}>
-                            پوشهٔ تازه
+                        <Button
+                            variant={folderDrawerOpen ? 'primary' : 'soft'}
+                            size="sm"
+                            icon="folder"
+                            onClick={() => setFolderDrawerOpen((open) => !open)}
+                        >
+                            {folderDrawerOpen ? 'بستن فرم پوشه' : 'ساخت زیرپوشهٔ تازه'}
                         </Button>
                     </div>
 
-                    <div className="folder-create">
-                        <Field label="محل ایجاد پوشه">
-                            <select
-                                className="input select"
-                                value={folderParent}
-                                onChange={(event) => setFolderParent(event.target.value)}
-                            >
-                                <option value="">قفسهٔ اصلی</option>
-                                {folders.map((folder) => (
-                                    <option key={folder} value={folder}>
-                                        {folder}
-                                    </option>
-                                ))}
-                            </select>
-                        </Field>
-                        <Field label="نام پوشهٔ جدید">
-                            <TextInput
-                                value={folderName}
-                                maxLength={100}
-                                placeholder="مثلاً: تفسیر و علوم قرآنی"
-                                onChange={(event) => setFolderName(event.target.value)}
-                                onKeyDown={(event) => {
-                                    if (event.key === 'Enter') void createFolder();
-                                }}
-                            />
-                        </Field>
-                        <Button variant="soft" size="sm" icon="plus" disabled={busy} onClick={() => void createFolder()}>
-                            ایجاد پوشه
+                    {folderDrawerOpen ? (
+                        <div className="folder-create">
+                            <Field label="محل ایجاد پوشه">
+                                <select
+                                    className="input select"
+                                    value={folderParent}
+                                    onChange={(event) => setFolderParent(event.target.value)}
+                                >
+                                    <option value="">قفسهٔ اصلی</option>
+                                    {folders.map((folder) => (
+                                        <option key={folder} value={folder}>
+                                            {folder}
+                                        </option>
+                                    ))}
+                                </select>
+                            </Field>
+                            <Field label="نام پوشهٔ جدید">
+                                <TextInput
+                                    value={folderName}
+                                    maxLength={100}
+                                    placeholder="مثلاً: تفسیر و علوم قرآنی"
+                                    onChange={(event) => setFolderName(event.target.value)}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter') void createFolder();
+                                    }}
+                                />
+                            </Field>
+                            <Button variant="primary" size="sm" icon="plus" disabled={busy} onClick={() => void createFolder()}>
+                                ایجاد پوشه
+                            </Button>
+                        </div>
+                    ) : null}
+
+                    <FolderBrowserModal
+                        open={fallbackBrowserOpen}
+                        initialPath={libraryDir}
+                        title="انتخاب پوشهٔ کتابخانه"
+                        confirmLabel="انتخاب این پوشه"
+                        onSelect={(selected) => void handleFallbackSelect(selected)}
+                        onClose={() => setFallbackBrowserOpen(false)}
+                        notify={notify}
+                    />
+
+                    <Modal
+                        open={Boolean(pendingLibraryPath)}
+                        title="تغییر پوشهٔ کتابخانه"
+                        kicker="تأیید مسیر جدید"
+                        icon="folder"
+                        size="sm"
+                        onClose={() => {
+                            if (!switchBusy) setPendingLibraryPath(null);
+                        }}
+                        footer={
+                            <>
+                                <Button
+                                    variant="soft"
+                                    size="sm"
+                                    disabled={switchBusy}
+                                    onClick={() => setPendingLibraryPath(null)}
+                                >
+                                    انصراف
+                                </Button>
+                                <Button
+                                    variant="primary"
+                                    size="sm"
+                                    icon="check"
+                                    disabled={switchBusy}
+                                    onClick={() => void handleConfirmSwitch()}
+                                >
+                                    {switchBusy ? 'در حال اعمال…' : 'اعمال و بارگذاری کتابخانه'}
+                                </Button>
+                            </>
+                        }
+                    >
+                        <div className="library-switch-preview">
+                            <p className="confirm-text">
+                                پوشهٔ کتابخانه به مسیر زیر تغییر خواهد کرد و کتاب‌های آن بلافاصله نمایش داده می‌شوند:
+                            </p>
+                            <div className="library-path" title={pendingLibraryPath || ''}>
+                                <Icon name="folder" size={14} />
+                                <span dir="ltr">{pendingLibraryPath || '—'}</span>
+                            </div>
+                            {pendingInspect ? (
+                                <p className="library-switch-preview__stat">
+                                    <Icon name="books" size={14} />
+                                    <span>
+                                        {pendingInspect.booksCount > 0
+                                            ? `${faNumber(pendingInspect.booksCount)} کتاب Markdown در این پوشه یافت شد.`
+                                            : 'این پوشه در حال حاضر کتابی ندارد.'}
+                                    </span>
+                                </p>
+                            ) : null}
+                            {bookCount > 0 && (!pendingInspect || pendingInspect.booksCount === 0) ? (
+                                <Toggle
+                                    checked={moveBooksOnSwitch}
+                                    onChange={setMoveBooksOnSwitch}
+                                    label="انتقال کتاب‌های فعلی به این پوشه"
+                                    hint={`با روشن‌بودن، ${faNumber(bookCount)} کتاب فعلی به پوشهٔ جدید منتقل می‌شوند.`}
+                                />
+                            ) : null}
+                        </div>
+                    </Modal>
+                </section>
+
+                <section className="settings-section" aria-label="امبدسازی عکس‌های کتاب‌ها">
+                    <h3 className="settings-section__title">
+                        <Icon name="image" size={16} /> امبدسازی عکس‌های کتاب‌ها (Base64)
+                    </h3>
+                    <p className="settings-section__description">
+                        اگر کتابی دارای لینک عکس خارجی باشد (مثل پیوندهای تصویر Markdown یا HTML) و هنوز در فایل کتاب
+                        امبد نشده باشد، تصویر دانلود و به‌صورت Base64 در خود کتاب ذخیره می‌شود تا کتاب همیشه آفلاین و
+                        کامل بماند.
+                    </p>
+
+                    <Toggle
+                        checked={embedImages}
+                        onChange={(checked) => void toggleEmbedImages(checked)}
+                        label="امبدسازی عکس‌های لینک‌دار به صورت Base64"
+                        hint={
+                            embedImages
+                                ? 'روشن: هنگام افزودن، ویرایش یا اجرای بررسی کتابخانه، لینک عکس‌ها به Base64 تبدیل و در خود کتاب امبد می‌شوند.'
+                                : 'خاموش: هیچ امبدسازی انجام نمی‌شود و لینک عکس‌ها دست‌نخورده باقی می‌مانند.'
+                        }
+                    />
+
+                    <div className="settings-actions">
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            icon="image"
+                            disabled={!embedImages || embedBusy || bookCount === 0}
+                            onClick={() => void runLibraryImageEmbed()}
+                        >
+                            {embedBusy ? 'در حال دریافت و امبدسازی…' : 'امبدسازی عکس‌های کتاب‌های موجود'}
                         </Button>
                     </div>
+
+                    {!embedImages ? (
+                        <p className="data-folder__note" role="status">
+                            <Icon name="info" size={14} />
+                            <span>گزینهٔ امبدسازی خاموش است؛ برای امبدسازی کتاب‌ها ابتدا این گزینه را روشن کنید.</span>
+                        </p>
+                    ) : embedSummary ? (
+                        <p className="data-folder__note" role="status">
+                            <Icon name="check" size={14} />
+                            <span>{embedSummary}</span>
+                        </p>
+                    ) : null}
                 </section>
 
                 <DataFolderSection notify={notify} />

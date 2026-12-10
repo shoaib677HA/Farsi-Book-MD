@@ -8,10 +8,10 @@ import {
     BACKUP_DIR,
     BACKUP_INDEX_FILE,
     DIST_DIR,
-    LIBRARY_DIR,
     PANEL_IDS,
     PORT,
     STORAGE_DIR,
+    getLibraryDir,
     type PanelId
 } from './server/config.js';
 import {
@@ -60,8 +60,14 @@ import {
     updateSettings
 } from './server/settings.js';
 import {
+    confirmDefaultLibrary,
+    createBrowseDirectory,
     currentDataLocation,
+    listBrowseDirectories,
+    openInOsFileManager,
+    pickOsFolder,
     relocateDataRoot,
+    switchLibraryFolder,
     validateTargetRoot
 } from './server/location.js';
 import {
@@ -99,6 +105,7 @@ import {
     updateChatSessionSettings
 } from './server/chat.js';
 import { clearRagIndex, getRagStatus, startRagIndexing } from './server/rag.js';
+import { embedImagesInMarkdown, embedLibraryBookImages } from './server/embed-images.js';
 
 async function readBookContent(filename: unknown): Promise<{
     filename: string;
@@ -143,6 +150,21 @@ async function handleSettings(req: IncomingMessage, res: ServerResponse): Promis
         }
         const settings = await updateSettings((draft) => {
             draft.panelStyle = { ...draft.panelStyle, cornerRadius: Math.round(cornerRadius) };
+        });
+        sendJson(res, 200, { success: true, settings });
+        return;
+    }
+
+    if (data.media && typeof data.media === 'object' && !Array.isArray(data.media)) {
+        const incoming = data.media as Record<string, unknown>;
+        if (typeof incoming.embedExternalImages !== 'boolean') {
+            throw new HttpError('مقدار تنظیم امبدسازی عکس‌ها معتبر نیست.');
+        }
+        const settings = await updateSettings((draft) => {
+            draft.media = {
+                ...draft.media,
+                embedExternalImages: incoming.embedExternalImages as boolean
+            };
         });
         sendJson(res, 200, { success: true, settings });
         return;
@@ -379,7 +401,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const route = url.pathname;
 
     if (route === '/api/health') {
-        sendJson(res, 200, { ok: true, libraryDir: LIBRARY_DIR, version: '2.0.0' });
+        sendJson(res, 200, { ok: true, libraryDir: getLibraryDir(), version: '2.0.0' });
         return true;
     }
 
@@ -492,7 +514,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         const root = validateTargetRoot(data.root);
         if (!root) {
             throw new HttpError(
-                'مسیر پوشهٔ داده معتبر نیست؛ یک مسیر کامل و مطلق بنویسید (مثلاً D:\\Ketabkhane).'
+                'مسیر پوشهٔ داده معتبر نیست؛ یک مسیر کامل و مطلق انتخاب کنید.'
             );
         }
         try {
@@ -508,8 +530,62 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         return true;
     }
 
+    if (route === '/api/location/browse' && req.method === 'POST') {
+        const data = await readJsonBody<{ initialDir?: unknown; title?: unknown }>(req, 16 * 1024);
+        const result = await pickOsFolder(data.initialDir, data.title);
+        sendJson(res, 200, result);
+        return true;
+    }
+
+    if (route === '/api/location/open' && req.method === 'POST') {
+        const data = await readJsonBody<{ path?: unknown }>(req, 16 * 1024);
+        const result = await openInOsFileManager(data.path);
+        sendJson(res, 200, result);
+        return true;
+    }
+
+    if (route === '/api/location/dirs' && req.method === 'GET') {
+        const target = url.searchParams.get('path') || '';
+        const payload = await listBrowseDirectories(target);
+        sendJson(res, 200, payload);
+        return true;
+    }
+
+    if (route === '/api/location/mkdir' && req.method === 'POST') {
+        const data = await readJsonBody<{ parent?: unknown; name?: unknown }>(req, 16 * 1024);
+        try {
+            const created = await createBrowseDirectory(data.parent, data.name);
+            sendJson(res, 201, { success: true, ...created });
+        } catch (error) {
+            throw new HttpError(
+                error instanceof Error && error.message ? error.message : 'ساخت پوشه انجام نشد.'
+            );
+        }
+        return true;
+    }
+
+    if (route === '/api/location/library' && req.method === 'POST') {
+        const data = await readJsonBody<{ libraryDir?: unknown; move?: unknown }>(req, 16 * 1024);
+        try {
+            const result = await switchLibraryFolder(String(data.libraryDir || ''), data.move === true);
+            sendJson(res, 200, result);
+        } catch (error) {
+            throw new HttpError(
+                error instanceof Error && error.message ? error.message : 'تغییر پوشهٔ کتابخانه انجام نشد.'
+            );
+        }
+        return true;
+    }
+
+    if (route === '/api/location/confirm' && req.method === 'POST') {
+        const result = await confirmDefaultLibrary();
+        sendJson(res, 200, result);
+        return true;
+    }
+
     if (route === '/api/create-folder' && req.method === 'POST') {
         await ensureLibraryDir();
+        const libraryDir = getLibraryDir();
         const data = await readJsonBody<{ parent?: string; name?: string }>(req, 8 * 1024);
         const parentPath = resolveLibraryFolder(data.parent || '');
         const folderName = typeof data.name === 'string' ? data.name.trim() : '';
@@ -517,7 +593,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             throw new HttpError('نام یا مسیر پوشه معتبر نیست.');
         }
         const folderPath = path.join(parentPath, folderName);
-        if (!folderPath.startsWith(LIBRARY_DIR + path.sep)) {
+        if (!folderPath.startsWith(libraryDir + path.sep)) {
             throw new HttpError('مسیر پوشه معتبر نیست.');
         }
         try {
@@ -528,7 +604,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             if (code === 'EEXIST') throw new HttpError('این پوشه از قبل وجود دارد.', 409);
             throw new HttpError('ساخت پوشه انجام نشد.');
         }
-        const relativePath = path.relative(LIBRARY_DIR, folderPath).split(path.sep).join('/');
+        const relativePath = path.relative(libraryDir, folderPath).split(path.sep).join('/');
         sendJson(res, 201, { success: true, path: relativePath });
         return true;
     }
@@ -560,9 +636,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         const normalizedContent = hasBom ? content.slice(1) : content;
         const newline = normalizedContent.includes('\r\n') ? '\r\n' : '\n';
         const existingFrontmatter = normalizedContent.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
-        const bookBody = existingFrontmatter
+        let bookBody = existingFrontmatter
             ? normalizedContent.slice(existingFrontmatter[0].length)
             : normalizedContent;
+        const appSettings = await readAppSettings();
+        let embeddedImages = 0;
+        let failedImages = 0;
+        if (appSettings.media?.embedExternalImages !== false) {
+            const embedded = await embedImagesInMarkdown(bookBody, { skipFrontmatter: false });
+            bookBody = embedded.content;
+            embeddedImages = embedded.embeddedCount;
+            failedImages = embedded.failedCount;
+        }
         const canonicalContent =
             (hasBom ? '\uFEFF' : '') +
             serializeBookFrontmatter(parseFrontmatter(normalizedContent), newline, filename) +
@@ -574,8 +659,14 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             if (code === 'EEXIST') throw new HttpError('کتابی با این نام در این پوشه وجود دارد.', 409);
             throw new HttpError('افزودن کتاب انجام نشد.');
         }
-        invalidateCachedBook(data.folder ? `${data.folder}/${filename}` : filename);
-        sendJson(res, 201, { success: true, filename: data.folder ? `${data.folder}/${filename}` : filename });
+        const savedFilename = data.folder ? `${data.folder}/${filename}` : filename;
+        invalidateCachedBook(savedFilename);
+        sendJson(res, 201, {
+            success: true,
+            filename: savedFilename,
+            embeddedImages,
+            failedImages
+        });
         return true;
     }
 
@@ -627,12 +718,23 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
                 throw new HttpError('فایل کتاب از جای دیگری تغییر کرده است. کتاب را دوباره باز کنید.', 409);
             }
 
+            const appSettings = await readAppSettings();
+            let finalContent = data.content;
+            let embeddedImages = 0;
+            let failedImages = 0;
+            if (appSettings.media?.embedExternalImages !== false) {
+                const embedded = await embedImagesInMarkdown(data.content, { skipFrontmatter: true });
+                finalContent = embedded.content;
+                embeddedImages = embedded.embeddedCount;
+                failedImages = embedded.failedCount;
+            }
+
             const tempPath = path.join(
                 path.dirname(filePath),
                 `.${path.basename(filePath)}.edit-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`
             );
             try {
-                await fs.promises.writeFile(tempPath, data.content, { encoding: 'utf8', flag: 'wx' });
+                await fs.promises.writeFile(tempPath, finalContent, { encoding: 'utf8', flag: 'wx' });
                 await fs.promises.rename(tempPath, filePath);
             } catch (error) {
                 await fs.promises.rm(tempPath, { force: true }).catch(() => {});
@@ -644,12 +746,32 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             sendJson(res, 200, {
                 success: true,
                 revision: `${savedStat.size}-${Math.floor(savedStat.mtimeMs)}`,
-                frontmatter: normalizeBookMetadata(parseFrontmatter(data.content), String(data.filename))
+                content: finalContent,
+                embeddedImages,
+                failedImages,
+                frontmatter: normalizeBookMetadata(parseFrontmatter(finalContent), String(data.filename))
             });
         } catch (error) {
             if (error instanceof HttpError) throw error;
             throw new HttpError('ذخیرهٔ متن کتاب انجام نشد.', 500);
         }
+        return true;
+    }
+
+    if (route === '/api/embed-images' && req.method === 'POST') {
+        const appSettings = await readAppSettings();
+        if (appSettings.media?.embedExternalImages === false) {
+            throw new HttpError('گزینهٔ امبدسازی عکس‌ها در تنظیمات خاموش است.', 400);
+        }
+        const data = await readJsonBody<{ filename?: unknown; files?: unknown }>(req, 256 * 1024);
+        let targetFiles: string[] | undefined;
+        if (typeof data.filename === 'string' && data.filename.trim()) {
+            targetFiles = [data.filename.trim()];
+        } else if (Array.isArray(data.files)) {
+            targetFiles = data.files.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+        }
+        const result = await embedLibraryBookImages(targetFiles);
+        sendJson(res, 200, { success: true, ...result });
         return true;
     }
 
@@ -1041,7 +1163,7 @@ export const server = http.createServer(async (req, res) => {
     }
 });
 
-for (const folder of [LIBRARY_DIR, STORAGE_DIR, BACKUP_DIR]) {
+for (const folder of [getLibraryDir(), STORAGE_DIR, BACKUP_DIR]) {
     try {
         fs.mkdirSync(folder, { recursive: true });
     } catch {
@@ -1072,7 +1194,7 @@ function listen(port: number): Promise<boolean> {
             const address = server.address();
             const actualPort = typeof address === 'object' && address ? address.port : port;
             const url = `http://localhost:${actualPort}/`;
-            console.log(`\n  کتابخانه فارسی MD — سرور فعال است\n  ${url}\n  کتابخانه: ${LIBRARY_DIR}\n`);
+            console.log(`\n  کتابخانه فارسی MD — سرور فعال است\n  ${url}\n  کتابخانه: ${getLibraryDir()}\n`);
             if (process.env.NODE_ENV !== 'development') openInChrome(url);
 
             // Warm the metadata cache, then build the content index in the

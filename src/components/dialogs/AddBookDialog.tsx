@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { cn, faNumber } from '../../lib/format';
+import type { AddBookResult } from '../../types';
 import { Icon } from '../icons';
 import { Button, Field, TextInput } from '../ui/Controls';
 import { Modal } from '../ui/Modal';
@@ -7,8 +8,9 @@ import { Modal } from '../ui/Modal';
 interface AddBookDialogProps {
     open: boolean;
     folders: string[];
+    embedImages: boolean;
     onClose: () => void;
-    onAddBook: (folder: string, filename: string, content: string) => Promise<void>;
+    onAddBook: (folder: string, filename: string, content: string) => Promise<AddBookResult>;
     onCreateFolder: (parent: string, name: string) => Promise<string>;
     notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
@@ -18,6 +20,7 @@ type Tab = 'files' | 'paste';
 export function AddBookDialog({
     open,
     folders,
+    embedImages,
     onClose,
     onAddBook,
     onCreateFolder,
@@ -88,9 +91,13 @@ export function AddBookDialog({
         }
         setBusy(true);
         const collected: { name: string; ok: boolean; message?: string }[] = [];
+        let totalEmbedded = 0;
+        let totalFailedImages = 0;
         for (const file of files) {
             try {
-                await onAddBook(folder, file.name, await file.text());
+                const res = await onAddBook(folder, file.name, await file.text());
+                totalEmbedded += res.embeddedImages || 0;
+                totalFailedImages += res.failedImages || 0;
                 collected.push({ name: file.name, ok: true });
             } catch (error) {
                 collected.push({
@@ -104,10 +111,16 @@ export function AddBookDialog({
         setBusy(false);
         const added = collected.filter((item) => item.ok).length;
         if (added) {
+            const embedSuffix = totalEmbedded
+                ? ` (${faNumber(totalEmbedded)} عکس به Base64 امبد شد${totalFailedImages ? `، ${faNumber(totalFailedImages)} ناموفق` : ''})`
+                : totalFailedImages
+                  ? ` (${faNumber(totalFailedImages)} لینک عکس دریافت نشد)`
+                  : '';
             notify(
-                added === collected.length
+                (added === collected.length
                     ? `${faNumber(added)} کتاب به کتابخانه افزوده شد.`
-                    : `${faNumber(added)} کتاب افزوده شد؛ ${faNumber(collected.length - added)} فایل ناموفق بود.`,
+                    : `${faNumber(added)} کتاب افزوده شد؛ ${faNumber(collected.length - added)} فایل ناموفق بود.`) +
+                    embedSuffix,
                 added === collected.length ? 'success' : 'info'
             );
             setFiles([]);
@@ -129,8 +142,15 @@ export function AddBookDialog({
         }
         setBusy(true);
         try {
-            await onAddBook(folder, filename, pasteContent);
-            notify('کتاب تازه به کتابخانه افزوده شد.');
+            const res = await onAddBook(folder, filename, pasteContent);
+            const embeddedCount = res.embeddedImages || 0;
+            const failedCount = res.failedImages || 0;
+            const embedNote = embeddedCount
+                ? ` (${faNumber(embeddedCount)} عکس به Base64 امبد شد${failedCount ? `، ${faNumber(failedCount)} ناموفق` : ''})`
+                : failedCount
+                  ? ` (${faNumber(failedCount)} لینک عکس دریافت نشد)`
+                  : '';
+            notify(`کتاب تازه به کتابخانه افزوده شد.${embedNote}`);
             reset();
             onClose();
         } catch (error) {
@@ -303,6 +323,15 @@ export function AddBookDialog({
                     </div>
                     <small>پوشه داخل محل انتخاب‌شده ساخته می‌شود و بلافاصله انتخاب خواهد شد.</small>
                 </div>
+
+                <p className="data-folder__note" role="status">
+                    <Icon name={embedImages ? 'image' : 'info'} size={14} />
+                    <span>
+                        {embedImages
+                            ? 'امبدسازی خودکار عکس‌های لینک‌دار (Base64) روشن است؛ لینک‌های تصویر در کتاب ذخیره می‌شوند.'
+                            : 'امبدسازی خودکار عکس‌ها در تنظیمات خاموش است؛ لینک عکس‌ها بدون تغییر ذخیره می‌شوند.'}
+                    </span>
+                </p>
             </div>
         </Modal>
     );

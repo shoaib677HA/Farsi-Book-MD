@@ -18,7 +18,7 @@ const defaultBackupDir = process.env.APP_BACKUP_DIR
     : path.join(APP_ROOT, 'backups');
 const localLibrary = path.join(APP_ROOT, 'data');
 const siblingLibrary = path.resolve(APP_ROOT, '..', 'data');
-const defaultLibraryDir = process.env.LIBRARY_DIR
+export const DEFAULT_LIBRARY_DIR = process.env.LIBRARY_DIR
     ? path.resolve(process.env.LIBRARY_DIR)
     : fs.existsSync(localLibrary)
         ? localLibrary
@@ -34,30 +34,76 @@ const defaultLibraryDir = process.env.LIBRARY_DIR
 export const CONFIG_HOME = path.dirname(defaultStorageDir);
 export const LOCATION_FILE = path.join(CONFIG_HOME, 'data-location.json');
 
-function readSavedDataRoot(): string | null {
+interface LocationPointer {
+    root: string | null;
+    libraryDir: string | null;
+    configured: boolean;
+}
+
+function readSavedLocation(): LocationPointer {
     try {
-        const parsed = JSON.parse(fs.readFileSync(LOCATION_FILE, 'utf8')) as { root?: unknown };
-        if (!parsed || typeof parsed.root !== 'string' || !path.isAbsolute(parsed.root)) return null;
-        const root = path.resolve(parsed.root);
-        // A removed drive or an unplugged folder must not break startup.
-        return fs.existsSync(root) ? root : null;
+        const parsed = JSON.parse(fs.readFileSync(LOCATION_FILE, 'utf8')) as {
+            root?: unknown;
+            libraryDir?: unknown;
+            configured?: unknown;
+        };
+        if (!parsed || typeof parsed !== 'object') {
+            return { root: null, libraryDir: null, configured: false };
+        }
+        let root: string | null = null;
+        if (typeof parsed.root === 'string' && path.isAbsolute(parsed.root)) {
+            const resolved = path.resolve(parsed.root);
+            if (fs.existsSync(resolved)) root = resolved;
+        }
+        let libraryDir: string | null = null;
+        if (typeof parsed.libraryDir === 'string' && path.isAbsolute(parsed.libraryDir)) {
+            const resolved = path.resolve(parsed.libraryDir);
+            if (fs.existsSync(resolved)) libraryDir = resolved;
+        }
+        const configured = parsed.configured === true || Boolean(root) || Boolean(libraryDir);
+        return { root, libraryDir, configured };
     } catch {
-        return null;
+        return { root: null, libraryDir: null, configured: false };
     }
 }
 
-const savedRoot = readSavedDataRoot();
+const savedLocation = readSavedLocation();
 
 /** Folder that currently holds `data`, `storage` and `backups`. */
-export const DATA_ROOT = savedRoot ?? CONFIG_HOME;
+export const DATA_ROOT = savedLocation.root ?? CONFIG_HOME;
 /** Folder the app uses when no custom data folder was chosen. */
 export const DEFAULT_DATA_ROOT = CONFIG_HOME;
 
-export const LIBRARY_DIR = savedRoot ? path.join(savedRoot, 'data') : defaultLibraryDir;
-export const STORAGE_DIR = savedRoot ? path.join(savedRoot, 'storage') : defaultStorageDir;
-export const BACKUP_DIR = savedRoot ? path.join(savedRoot, 'backups') : defaultBackupDir;
+let currentLibraryDir =
+    savedLocation.libraryDir ??
+    (savedLocation.root ? path.join(savedLocation.root, 'data') : DEFAULT_LIBRARY_DIR);
+let currentConfigured = savedLocation.configured;
+
+export let LIBRARY_DIR = currentLibraryDir;
+export const STORAGE_DIR = savedLocation.root ? path.join(savedLocation.root, 'storage') : defaultStorageDir;
+export const BACKUP_DIR = savedLocation.root ? path.join(savedLocation.root, 'backups') : defaultBackupDir;
 export const SETTINGS_FILE = path.join(STORAGE_DIR, 'settings.json');
 export const BACKUP_INDEX_FILE = path.join(BACKUP_DIR, 'index.json');
+
+export function getLibraryDir(): string {
+    return currentLibraryDir;
+}
+
+export function setRuntimeLibraryDir(nextDir: string): string {
+    const resolved = path.resolve(nextDir);
+    currentLibraryDir = resolved;
+    LIBRARY_DIR = resolved;
+    currentConfigured = true;
+    return resolved;
+}
+
+export function isLibraryConfigured(): boolean {
+    return currentConfigured;
+}
+
+export function setLibraryConfigured(configured: boolean): void {
+    currentConfigured = configured;
+}
 
 export const PORT = Number(process.env.PORT) || 3000;
 export const MAX_BACKUPS = 50;

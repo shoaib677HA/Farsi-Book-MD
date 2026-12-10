@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { LIBRARY_DIR } from './config.js';
+import { getLibraryDir } from './config.js';
 
 const MIME_TYPES: Record<string, string> = {
     '.html': 'text/html',
@@ -244,8 +244,9 @@ export function serveLibraryFile(
         sendJson(res, 400, { error: 'مسیر فایل معتبر نیست.' });
         return;
     }
-    const absPath = path.resolve(LIBRARY_DIR, ...segments);
-    if (!absPath.startsWith(LIBRARY_DIR + path.sep)) {
+    const libraryDir = getLibraryDir();
+    const absPath = path.resolve(libraryDir, ...segments);
+    if (!absPath.startsWith(libraryDir + path.sep)) {
         sendJson(res, 403, { error: 'دسترسی به این مسیر مجاز نیست.' });
         return;
     }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { LIBRARY_DIR } from './config.js';
+import { getLibraryDir } from './config.js';
 import {
     cleanList,
     frontmatterEndOffset,
@@ -81,7 +81,7 @@ async function statsFor(
     const cached = getStoredTextStats(filename, size, mtimeMs);
     if (cached) return cached;
 
-    const filePath = path.resolve(LIBRARY_DIR, ...filename.split('/'));
+    const filePath = path.resolve(getLibraryDir(), ...filename.split('/'));
     const content = await fs.promises.readFile(filePath, 'utf8').catch(() => '');
     const bodyStart = frontmatterEndOffset(content);
     const measured = measureText(content, bodyStart);

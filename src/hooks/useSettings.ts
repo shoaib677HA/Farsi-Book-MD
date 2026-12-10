@@ -189,6 +189,7 @@ function readPreferences(): StoredPreferences {
 
 export function useSettings() {
     const [preferences, setPreferences] = useState<StoredPreferences>(readPreferences);
+    const [embedImages, setEmbedImagesState] = useState(true);
     const [ready, setReady] = useState(false);
     const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -229,6 +230,9 @@ export function useSettings() {
                 const savedRadius = Number(settings.panelStyle?.cornerRadius);
                 if (Number.isFinite(savedRadius) && !localStorage.getItem(STORAGE_KEY)) {
                     setPreferences((current) => ({ ...current, cornerRadius: savedRadius }));
+                }
+                if (typeof settings.media?.embedExternalImages === 'boolean') {
+                    setEmbedImagesState(settings.media.embedExternalImages);
                 }
             })
             .catch(() => {})
@@ -286,8 +290,20 @@ export function useSettings() {
         });
     }, []);
 
+    const setEmbedImages = useCallback(async (enabled: boolean) => {
+        const previous = embedImages;
+        setEmbedImagesState(enabled);
+        try {
+            await api.saveMediaSettings({ embedExternalImages: enabled });
+        } catch (error) {
+            setEmbedImagesState(previous);
+            throw error;
+        }
+    }, [embedImages]);
+
     return {
         ...preferences,
+        embedImages,
         ready,
         setTheme,
         setFont,
@@ -295,6 +311,7 @@ export function useSettings() {
         setCornerRadius,
         setBilingual,
         resetBilingual,
-        cycleTheme
+        cycleTheme,
+        setEmbedImages
     };
 }

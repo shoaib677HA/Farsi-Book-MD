@@ -286,9 +286,59 @@ export interface DataLocationInfo {
     root: string;
     defaultRoot: string;
     libraryDir: string;
+    defaultLibraryDir: string;
     storageDir: string;
     backupDir: string;
     configFile: string;
+    configured: boolean;
+}
+
+export interface LibraryInspectInfo {
+    path: string;
+    exists: boolean;
+    booksCount: number;
+    foldersCount: number;
+}
+
+export interface BrowseFolderResult {
+    supported: boolean;
+    cancelled: boolean;
+    path: string | null;
+    reason?: string;
+    inspect?: LibraryInspectInfo;
+}
+
+export interface DirListingItem {
+    name: string;
+    path: string;
+}
+
+export interface DirListingPayload {
+    path: string;
+    parent: string | null;
+    isRoot: boolean;
+    roots: DirListingItem[];
+    dirs: DirListingItem[];
+    booksCount: number;
+    foldersCount: number;
+}
+
+export interface SwitchLibraryResult {
+    success: boolean;
+    libraryDir: string;
+    configured: boolean;
+    booksCount: number;
+    foldersCount: number;
+    moved: boolean;
+    requiresRestart: boolean;
+}
+
+export interface ConfirmLibraryResult {
+    success: boolean;
+    libraryDir: string;
+    configured: boolean;
+    booksCount: number;
+    foldersCount: number;
 }
 
 export interface RelocateResult {
@@ -598,3 +648,24 @@ export interface RagIndexStatus {
     error: string;
     lastIndexedAt: string | null;
 }
+
+export interface MediaSettings {
+    embedExternalImages: boolean;
+}
+
+export interface EmbedImagesResult {
+    success: boolean;
+    totalBooks: number;
+    updatedBooks: number;
+    embeddedImages: number;
+    failedImages: number;
+    updatedFiles: string[];
+}
+
+export interface AddBookResult {
+    success: boolean;
+    filename: string;
+    embeddedImages?: number;
+    failedImages?: number;
+}
+

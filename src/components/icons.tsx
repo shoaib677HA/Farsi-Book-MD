@@ -57,7 +57,8 @@ export type IconName =
     | 'eye'
     | 'panelLeft'
     | 'chat'
-    | 'send';
+    | 'send'
+    | 'image';
 
 const paths: Record<IconName, ReactNode> = {
     book: (
@@ -311,6 +312,13 @@ const paths: Record<IconName, ReactNode> = {
         <>
             <path d="M22 2 11 13" />
             <path d="m22 2-7 20-4-9-9-4 20-7z" />
+        </>
+    ),
+    image: (
+        <>
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <path d="m21 15-5-5L5 21" />
         </>
     )
 };

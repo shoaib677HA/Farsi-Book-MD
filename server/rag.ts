@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { GoogleGenAI } from '@google/genai';
-import { LIBRARY_DIR, STORAGE_DIR } from './config.js';
+import { getLibraryDir, STORAGE_DIR } from './config.js';
 import { HttpError } from './http.js';
 import { frontmatterEndOffset, normalizeBookMetadata, parseFrontmatter } from './library.js';
 import { getLibrarySnapshot } from './library-index.js';
@@ -308,6 +308,7 @@ interface RawPageChunk {
 
 function cleanSnippetText(raw: string): string {
     return raw
+        .replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, '[تصویر]')
         .replace(/<a\s+id="[^"]*"><\/a>/gi, '')
         .replace(/<\/?span[^>]*>/gi, '')
         .replace(/\r\n/g, '\n')
@@ -630,7 +631,7 @@ export async function startRagIndexing(opts: {
                 if (activeJob.cancelRequested) break;
                 activeJob.currentBook = String(summary.frontmatter['نام کتاب'] || summary.filename);
 
-                const filePath = path.resolve(LIBRARY_DIR, ...summary.filename.split('/'));
+                const filePath = path.resolve(getLibraryDir(), ...summary.filename.split('/'));
                 const stat = await fs.promises.stat(filePath).catch(() => null);
                 if (!stat || !stat.isFile()) {
                     activeJob.processedBooks += 1;

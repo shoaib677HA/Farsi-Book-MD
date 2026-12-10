@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AddBookDialog } from './components/dialogs/AddBookDialog';
 import { EditBookDialog } from './components/dialogs/EditBookDialog';
+import { LibraryOnboardingModal } from './components/dialogs/LibraryOnboardingModal';
 import { TranslateDialog } from './components/dialogs/TranslateDialog';
 import { Footer } from './components/layout/Footer';
 import { Hero } from './components/layout/Hero';
@@ -28,6 +29,8 @@ import { createEmptyOutcome, defaultSearchOptions, describeQuery, summarize } fr
 import type {
     BookMetadata,
     BookSummary,
+    DataLocationInfo,
+    EmbedImagesResult,
     LibraryFilters,
     PanelId,
     SearchBookResult,
@@ -82,6 +85,21 @@ export default function App() {
     const [settledQuery, setSettledQuery] = useState('');
     const [onlySelected, setOnlySelected] = useState(false);
     const [searchRefresh, setSearchRefresh] = useState(0);
+    const [locationInfo, setLocationInfo] = useState<DataLocationInfo | null>(null);
+    const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+
+    const refreshLocation = useCallback(async () => {
+        try {
+            const info = await api.location();
+            setLocationInfo(info);
+        } catch {
+            /* ignore transient location check error */
+        }
+    }, []);
+
+    useEffect(() => {
+        void refreshLocation();
+    }, [refreshLocation]);
 
     const facets = useMemo(() => buildFacets(library.books), [library.books]);
     const sectionCount = facets.sections.length;
@@ -398,12 +416,13 @@ export default function App() {
             const current = reader;
             if (!current) throw new Error('کتابی برای ذخیره باز نیست.');
             const result = await api.saveContent(current.book.filename, content, current.revision);
+            const savedContent = typeof result.content === 'string' ? result.content : content;
             library.invalidateContent(current.book.filename);
             setReader((state) =>
                 state && state.book.filename === current.book.filename
                     ? {
                           ...state,
-                          content,
+                          content: savedContent,
                           revision: result.revision,
                           book: { ...state.book, frontmatter: result.frontmatter }
                       }
@@ -413,6 +432,21 @@ export default function App() {
         },
         [reader, library]
     );
+
+    const handleImagesEmbedded = useCallback(
+        async (result: EmbedImagesResult) => {
+            await handleAssistantLibraryChanged(result.updatedFiles);
+        },
+        [handleAssistantLibraryChanged]
+    );
+
+    const handleLibraryFolderChanged = useCallback(async () => {
+        setReader(null);
+        setEditing(null);
+        setSelection(new Set());
+        library.invalidateContent();
+        await Promise.all([library.refresh(), refreshLocation()]);
+    }, [library, refreshLocation]);
 
     const toggleRead = useCallback(
         async (book: BookSummary) => {
@@ -643,14 +677,18 @@ export default function App() {
                         folders={library.folders}
                         bookCount={library.books.length}
                         libraryBytes={libraryBytes}
+                        embedImages={settings.embedImages}
                         onTheme={settings.setTheme}
                         onFont={settings.setFont}
                         onZoom={settings.setZoom}
                         onCornerRadius={settings.setCornerRadius}
                         onBilingual={settings.setBilingual}
                         onResetBilingual={settings.resetBilingual}
+                        onEmbedImages={settings.setEmbedImages}
+                        onImagesEmbedded={handleImagesEmbedded}
                         onAddBook={() => setAddOpen(true)}
                         onCreateFolder={library.createFolder}
+                        onLibraryFolderChanged={handleLibraryFolderChanged}
                         notify={notify}
                     />
                 </FloatingPanel>
@@ -755,6 +793,7 @@ export default function App() {
             <AddBookDialog
                 open={addOpen}
                 folders={library.folders}
+                embedImages={settings.embedImages}
                 onClose={() => setAddOpen(false)}
                 onAddBook={library.addBook}
                 onCreateFolder={library.createFolder}
@@ -813,6 +852,22 @@ export default function App() {
                         notify('کتاب ترجمه شد اما بازخوانی متن انجام نشد؛ دوباره باز کنید.', 'error');
                     }
                 }}
+            />
+
+            <LibraryOnboardingModal
+                open={Boolean(locationInfo && !locationInfo.configured && !onboardingDismissed)}
+                locationInfo={locationInfo}
+                currentBooksCount={library.books.length}
+                onCompleted={async (res) => {
+                    setOnboardingDismissed(true);
+                    if (res.switched) {
+                        await handleLibraryFolderChanged();
+                    } else {
+                        await refreshLocation();
+                    }
+                }}
+                onDismiss={() => setOnboardingDismissed(true)}
+                notify={notify}
             />
 
             <ToastStack toasts={toasts} onDismiss={removeToast} />

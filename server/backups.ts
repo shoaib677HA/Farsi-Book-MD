@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { MAX_BACKUPS, BACKUP_DIR, BACKUP_INDEX_FILE, LIBRARY_DIR } from './config.js';
+import { MAX_BACKUPS, BACKUP_DIR, BACKUP_INDEX_FILE, getLibraryDir } from './config.js';
 import { listMarkdownFiles, resolveBookPath } from './library.js';
 
 export interface SnapshotEntry {
@@ -47,7 +47,7 @@ export async function createSnapshot(reason = 'manual'): Promise<SnapshotEntry> 
     const createdAt = new Date().toISOString();
     const id = snapshotId(new Date(createdAt));
     const target = path.join(BACKUP_DIR, id);
-    await copyDirectoryTree(LIBRARY_DIR, target);
+    await copyDirectoryTree(getLibraryDir(), target);
     const books = await listMarkdownFiles(target).catch(() => []);
     const entry: SnapshotEntry = { id, createdAt, reason, books: books.length, scope: 'library' };
     const index = await readBackupIndex();
@@ -64,7 +64,7 @@ export async function createBookSnapshot(filename: string, reason: string): Prom
     const createdAt = new Date().toISOString();
     const id = snapshotId(new Date(createdAt));
     const target = path.join(BACKUP_DIR, id);
-    const relativePath = path.relative(LIBRARY_DIR, filePath);
+    const relativePath = path.relative(getLibraryDir(), filePath);
     const snapshotPath = path.resolve(target, relativePath);
     if (!snapshotPath.startsWith(target + path.sep)) throw new Error('Invalid snapshot path');
     await fs.promises.mkdir(path.dirname(snapshotPath), { recursive: true });
@@ -131,12 +131,13 @@ export async function restoreSnapshot(
         ? await createBookSnapshot(snapshot.filename!, 'before-restore')
         : await createSnapshot('before-restore');
 
+    const libraryDir = getLibraryDir();
     const books = bookSnapshot ? [snapshot.filename!] : await listMarkdownFiles(source);
     let restored = 0;
     for (const relative of books) {
         const from = path.resolve(source, ...relative.split('/'));
-        const to = path.resolve(LIBRARY_DIR, ...relative.split('/'));
-        if (!from.startsWith(source + path.sep) || !to.startsWith(LIBRARY_DIR + path.sep)) continue;
+        const to = path.resolve(libraryDir, ...relative.split('/'));
+        if (!from.startsWith(source + path.sep) || !to.startsWith(libraryDir + path.sep)) continue;
         await fs.promises.mkdir(path.dirname(to), { recursive: true });
         await fs.promises.copyFile(from, to);
         restored += 1;

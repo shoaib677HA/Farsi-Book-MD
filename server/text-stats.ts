@@ -48,11 +48,14 @@ function stripBilingualOrigBlocks(text: string): string {
 }
 
 export function stripMarkupForStats(text: string, start = 0): string {
-    if (text.indexOf('<', start) < 0) {
-        return start === 0 ? text : text.slice(start);
-    }
     const slice = start === 0 ? text : text.slice(start);
-    return stripBilingualOrigBlocks(slice)
+    const withoutDataUris = slice.includes('data:image/')
+        ? slice.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, ' ')
+        : slice;
+    if (withoutDataUris.indexOf('<') < 0) {
+        return withoutDataUris;
+    }
+    return stripBilingualOrigBlocks(withoutDataUris)
         .replace(/<a\b[^>]*>[\s\S]*?<\/a>/gi, ' ')
         .replace(/<[^>]*>/g, ' ')
         .replace(/&nbsp;/g, ' ');

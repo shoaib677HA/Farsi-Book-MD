@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { LIBRARY_DIR } from './config.js';
+import { getLibraryDir } from './config.js';
 import { getLibrarySnapshot, type BookSummary } from './library-index.js';
 import {
     buildGate,
@@ -240,7 +240,7 @@ export async function streamLibrarySearch(
         if (closed || res.writableEnded || res.destroyed) return;
         scanned += 1;
         try {
-            const filePath = path.resolve(LIBRARY_DIR, ...book.filename.split('/'));
+            const filePath = path.resolve(getLibraryDir(), ...book.filename.split('/'));
             const content = await fs.promises.readFile(filePath, 'utf8');
             if (contentMayMatch(content, positive, requireAll, options.fuzzy)) {
                 const result = searchBook(
