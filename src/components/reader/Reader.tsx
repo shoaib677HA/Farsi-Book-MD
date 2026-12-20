@@ -3,16 +3,62 @@ import { api } from '../../lib/api';
 import { cn, faNumber } from '../../lib/format';
 import { buildHighlightPattern, normalizeTerm } from '../../lib/search';
 import { parseBookPages } from '../../lib/markdown';
-import type { BilingualDisplayMode, BookMetadata, BookSummary, ExportFormat } from '../../types';
+import type {
+    BilingualDisplayMode,
+    BookBookmark,
+    BookHighlight,
+    BookMetadata,
+    BookStudyRecord,
+    BookSummary,
+    ExportFormat,
+    HighlightColor
+} from '../../types';
 import { Icon } from '../icons';
 import { Button, IconButton } from '../ui/Controls';
 import { Modal } from '../ui/Modal';
+
+const HIGHLIGHT_COLORS: { value: HighlightColor; label: string }[] = [
+    { value: 'amber', label: 'زرد کهربایی' },
+    { value: 'emerald', label: 'سبز زمردی' },
+    { value: 'sky', label: 'آبی آسمانی' },
+    { value: 'rose', label: 'سرخابی ملایم' }
+];
+
+const TTS_RATES = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
 interface ReaderProps {
     book: BookSummary;
     content: string;
     initialQuery?: string;
     initialTarget?: { pageIndex: number; matchIndex: number; text?: string; context?: string };
+    initialHeadingIndex?: number;
+    readerFontSize?: number;
+    onReaderFontSizeChange?: (size: number) => void;
+    studyRecord?: BookStudyRecord;
+    onSavePosition?: (
+        position: { scrollTop: number; pageIndex: number; progress: number },
+        immediate?: boolean
+    ) => void;
+    onAddBookmark?: (payload: {
+        label: string;
+        pageIndex: number;
+        pageLabel: string;
+        scrollTop: number;
+    }) => Promise<BookBookmark[]>;
+    onDeleteBookmark?: (id: string) => Promise<BookBookmark[]>;
+    onAddHighlight?: (payload: {
+        quote: string;
+        note: string;
+        color: HighlightColor;
+        pageIndex: number;
+        pageLabel: string;
+    }) => Promise<BookHighlight>;
+    onUpdateHighlight?: (
+        id: string,
+        patch: { note?: string; color?: HighlightColor }
+    ) => Promise<BookHighlight>;
+    onDeleteHighlight?: (id: string) => Promise<BookHighlight[]>;
+    onOpenNotesView?: () => void;
     bilingualDisplay?: BilingualDisplayMode;
     onBilingualDisplay?: (mode: BilingualDisplayMode) => void;
     onClose: () => void;
@@ -21,6 +67,9 @@ interface ReaderProps {
     onEdit: () => void;
     onTranslate: () => void;
     onAssistant?: () => void;
+    hasLinkedAudio?: boolean;
+    isAudioPlaying?: boolean;
+    onToggleLinkedAudio?: () => void;
     notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -142,6 +191,17 @@ export function Reader({
     content,
     initialQuery,
     initialTarget,
+    initialHeadingIndex,
+    readerFontSize,
+    onReaderFontSizeChange,
+    studyRecord,
+    onSavePosition,
+    onAddBookmark,
+    onDeleteBookmark,
+    onAddHighlight,
+    onUpdateHighlight,
+    onDeleteHighlight,
+    onOpenNotesView,
     bilingualDisplay = 'both',
     onBilingualDisplay,
     onClose,
@@ -150,6 +210,9 @@ export function Reader({
     onEdit,
     onTranslate,
     onAssistant,
+    hasLinkedAudio,
+    isAudioPlaying,
+    onToggleLinkedAudio,
     notify
 }: ReaderProps) {
     const pages = useMemo(() => parseBookPages(content), [content]);
@@ -163,14 +226,22 @@ export function Reader({
     const searchInputRef = useRef<HTMLInputElement>(null);
     const marksRef = useRef<HTMLElement[]>([]);
     const scrollRef = useRef(0);
+    const pageIndexRef = useRef(0);
+    const progressRef = useRef(0);
+    const positionRestoredRef = useRef(false);
+    const onSavePositionRef = useRef(onSavePosition);
+    onSavePositionRef.current = onSavePosition;
+
     const positionKey = `md-library:position:${book.filename}`;
     const bookmarkKey = `md-library:bookmark:${book.filename}`;
 
     const [toc, setToc] = useState<TocItem[]>([]);
     const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
     const [activeSection, setActiveSection] = useState(-1);
+    const [sidebarTab, setSidebarTab] = useState<'toc' | 'bookmarks' | 'notes'>('toc');
     const [tocOpen, setTocOpen] = useState(() => window.innerWidth > 1100);
     const [fontSize, setFontSize] = useState(() => {
+        if (typeof readerFontSize === 'number' && readerFontSize >= 70) return readerFontSize;
         const saved = Number(localStorage.getItem(FONT_KEY));
         return Number.isFinite(saved) && saved >= 70 ? saved : 100;
     });
@@ -183,6 +254,7 @@ export function Reader({
         const saved = localStorage.getItem(bookmarkKey);
         return saved === null ? null : Number(saved);
     });
+    const [bookmarkLabel, setBookmarkLabel] = useState('');
     const [exporting, setExporting] = useState(false);
     const [editorOpen, setEditorOpen] = useState(false);
     const [draft, setDraft] = useState('');
@@ -198,6 +270,46 @@ export function Reader({
     const [biRetranslating, setBiRetranslating] = useState(false);
     const [biSaving, setBiSaving] = useState(false);
 
+    // Highlights & selection popover state
+    const [selPopover, setSelPopover] = useState<{
+        quote: string;
+        pageIndex: number;
+        pageLabel: string;
+        top: number;
+        left: number;
+    } | null>(null);
+    const [hlDraft, setHlDraft] = useState<{
+        id?: string;
+        quote: string;
+        note: string;
+        color: HighlightColor;
+        pageIndex: number;
+        pageLabel: string;
+    } | null>(null);
+    const [hlBusy, setHlBusy] = useState(false);
+
+    // Offline TTS (Web Speech API) state
+    const [ttsOpen, setTtsOpen] = useState(false);
+    const [ttsPlaying, setTtsPlaying] = useState(false);
+    const [ttsPaused, setTtsPaused] = useState(false);
+    const [ttsRate, setTtsRate] = useState(1);
+    const [ttsVoices, setTtsVoices] = useState<SpeechSynthesisVoice[]>([]);
+    const [ttsVoiceURI, setTtsVoiceURI] = useState('');
+    const [ttsStatus, setTtsStatus] = useState({ index: 0, total: 0 });
+    const ttsQueueRef = useRef<HTMLElement[]>([]);
+    const ttsIndexRef = useRef(0);
+    const ttsActiveRef = useRef(false);
+    const ttsSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+    const bookHighlights = studyRecord?.highlights ?? [];
+    const bookBookmarks = studyRecord?.bookmarks ?? [];
+
+    useEffect(() => {
+        if (typeof readerFontSize === 'number' && readerFontSize >= 70 && readerFontSize !== fontSize) {
+            setFontSize(readerFontSize);
+        }
+    }, [readerFontSize]);
+
     useEffect(() => {
         const previousTitle = document.title;
         document.title = `${title} — مطالعه`;
@@ -207,6 +319,18 @@ export function Reader({
             document.title = previousTitle;
             document.body.style.overflow = previousOverflow;
             localStorage.setItem(positionKey, String(scrollRef.current));
+            onSavePositionRef.current?.(
+                {
+                    scrollTop: scrollRef.current,
+                    pageIndex: pageIndexRef.current,
+                    progress: progressRef.current
+                },
+                true
+            );
+            if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                ttsActiveRef.current = false;
+                window.speechSynthesis.cancel();
+            }
         };
     }, [title, positionKey]);
 
@@ -242,28 +366,65 @@ export function Reader({
 
     useLayoutEffect(() => {
         const container = contentRef.current;
-        if (!container) return;
+        if (!container || positionRestoredRef.current) return;
+        if (initialTarget || typeof initialHeadingIndex === 'number') {
+            positionRestoredRef.current = true;
+            return;
+        }
         const frame = requestAnimationFrame(() => {
-            const saved = Number(localStorage.getItem(positionKey) || 0);
+            positionRestoredRef.current = true;
+            const serverTop = studyRecord?.position?.scrollTop ?? 0;
+            const localRaw = localStorage.getItem(positionKey) || '0';
+            let localTop = 0;
+            if (localRaw.trim().startsWith('{')) {
+                try {
+                    localTop = Number((JSON.parse(localRaw) as { scrollTop?: number }).scrollTop || 0);
+                } catch {
+                    localTop = 0;
+                }
+            } else {
+                localTop = Number(localRaw) || 0;
+            }
+            const saved = serverTop > 0 ? serverTop : localTop;
             if (container && saved > 0) container.scrollTop = saved;
             scrollRef.current = container?.scrollTop || 0;
         });
         return () => cancelAnimationFrame(frame);
-    }, [pages, positionKey]);
+    }, [pages, positionKey, initialTarget, initialHeadingIndex, studyRecord?.position?.scrollTop]);
 
     const updateScroll = useCallback(() => {
         const container = contentRef.current;
         if (!container) return;
         scrollRef.current = container.scrollTop;
         const max = container.scrollHeight - container.clientHeight;
-        setProgress(max > 0 ? Math.min(100, Math.max(0, (container.scrollTop / max) * 100)) : 0);
+        const nextProgress = max > 0 ? Math.min(100, Math.max(0, (container.scrollTop / max) * 100)) : 0;
+        setProgress(nextProgress);
+        progressRef.current = nextProgress;
         const containerTop = container.getBoundingClientRect().top;
+
+        let currentPageIdx = 0;
+        const pageEls = container.querySelectorAll<HTMLElement>('.book-page');
+        for (const el of pageEls) {
+            if (el.getBoundingClientRect().top - containerTop <= 140) {
+                currentPageIdx = Number(el.dataset.index || 0);
+            }
+        }
+        pageIndexRef.current = currentPageIdx;
+
         let current = -1;
         toc.forEach((item, index) => {
             const element = document.getElementById(item.id);
             if (element && element.getBoundingClientRect().top - containerTop <= 100) current = index;
         });
         setActiveSection((previous) => (current === -1 ? previous : current));
+
+        if (container.scrollTop > 10) {
+            onSavePositionRef.current?.({
+                scrollTop: container.scrollTop,
+                pageIndex: currentPageIdx,
+                progress: nextProgress
+            });
+        }
     }, [toc]);
 
     useEffect(() => {
@@ -498,22 +659,408 @@ export function Reader({
         [toc]
     );
 
+    // Jump to synced heading index (e.g. from Audiobook chapter sync)
+    useEffect(() => {
+        if (typeof initialHeadingIndex !== 'number' || initialHeadingIndex < 0 || !toc.length) return;
+        const targetIdx = Math.min(toc.length - 1, initialHeadingIndex);
+        const timer = setTimeout(() => {
+            scrollToSection(targetIdx);
+            const headingEl = document.getElementById(toc[targetIdx].id);
+            if (headingEl) {
+                headingEl.classList.add('flash');
+                setTimeout(() => headingEl.classList.remove('flash'), 2200);
+            }
+        }, 280);
+        return () => clearTimeout(timer);
+    }, [initialHeadingIndex, toc, scrollToSection]);
+
+    // Paint saved highlights inside .book-page__body using TreeWalker
+    useEffect(() => {
+        const container = contentRef.current;
+        if (!container) return;
+
+        // Clear existing highlight marks first
+        container.querySelectorAll('mark.reader-hl').forEach((mark) => {
+            const parent = mark.parentNode;
+            if (!parent) return;
+            while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+            parent.removeChild(mark);
+            parent.normalize();
+        });
+
+        if (!bookHighlights.length) return;
+
+        for (const hl of bookHighlights) {
+            const rawQuote = (hl.quote || '').trim();
+            if (rawQuote.length < 2) continue;
+            const probe = rawQuote.slice(0, 120);
+            const pageScope =
+                container.querySelector<HTMLElement>(`.book-page[data-index="${hl.pageIndex}"] .book-page__body`) ||
+                container;
+
+            const walker = document.createTreeWalker(pageScope, NodeFilter.SHOW_TEXT, {
+                acceptNode(node) {
+                    const parent = (node as Text).parentElement;
+                    if (!parent) return NodeFilter.FILTER_REJECT;
+                    if (parent.closest('mark.reader-hl, mark.reader-hit, script, style')) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+                    if (bilingualDisplay === 'translated' && parent.closest('.bi-orig')) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+                    if (bilingualDisplay === 'original' && parent.closest('.bi-trans')) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+            });
+
+            const candidates: Text[] = [];
+            while (walker.nextNode()) candidates.push(walker.currentNode as Text);
+
+            const needle = probe.length > 60 ? probe.slice(0, 60) : probe;
+            for (const textNode of candidates) {
+                const value = textNode.textContent || '';
+                const at = value.indexOf(needle);
+                if (at < 0) continue;
+                const matchLen = Math.min(rawQuote.length, value.length - at);
+                if (matchLen <= 0) continue;
+
+                const before = value.slice(0, at);
+                const middle = value.slice(at, at + matchLen);
+                const after = value.slice(at + matchLen);
+                const frag = document.createDocumentFragment();
+                if (before) frag.appendChild(document.createTextNode(before));
+                const mark = document.createElement('mark');
+                mark.className = `reader-hl reader-hl--${hl.color || 'amber'}`;
+                mark.dataset.hlId = hl.id;
+                if (hl.note.trim()) {
+                    mark.dataset.hasNote = 'true';
+                    mark.title = hl.note.trim();
+                }
+                mark.textContent = middle;
+                frag.appendChild(mark);
+                if (after) frag.appendChild(document.createTextNode(after));
+                textNode.parentNode?.replaceChild(frag, textNode);
+                break;
+            }
+        }
+    }, [bookHighlights, pages, bilingualDisplay, searchState.total]);
+
+    // Load available speechSynthesis voices for offline TTS
+    useEffect(() => {
+        if (!ttsSupported) return;
+        const loadVoices = () => {
+            const list = window.speechSynthesis.getVoices();
+            setTtsVoices(list);
+            setTtsVoiceURI((prev) => {
+                if (prev && list.some((v) => v.voiceURI === prev)) return prev;
+                const fa = list.find((v) => /^fa\b/i.test(v.lang));
+                const ar = list.find((v) => /^ar\b/i.test(v.lang));
+                return (fa || ar || list[0])?.voiceURI || '';
+            });
+        };
+        loadVoices();
+        window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+        return () => {
+            window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+        };
+    }, [ttsSupported]);
+
+    const clearTtsHighlight = useCallback(() => {
+        const container = contentRef.current;
+        if (!container) return;
+        container.querySelectorAll('.is-tts-active').forEach((el) => el.classList.remove('is-tts-active'));
+    }, []);
+
+    const stopTts = useCallback(() => {
+        ttsActiveRef.current = false;
+        if (ttsSupported) window.speechSynthesis.cancel();
+        clearTtsHighlight();
+        setTtsPlaying(false);
+        setTtsPaused(false);
+    }, [clearTtsHighlight, ttsSupported]);
+
+    const collectTtsBlocks = useCallback((): HTMLElement[] => {
+        const container = contentRef.current;
+        if (!container) return [];
+        const raw = Array.from(
+            container.querySelectorAll<HTMLElement>(
+                '.book-page__body h1, .book-page__body h2, .book-page__body h3, .book-page__body h4, .book-page__body p, .book-page__body li, .book-page__body blockquote'
+            )
+        );
+        return raw.filter((el) => {
+            if (el.closest('blockquote') && el.tagName !== 'BLOCKQUOTE') return false;
+            const txt = (el.textContent || '').trim();
+            return txt.length > 1;
+        });
+    }, []);
+
+    const speakBlockAt = useCallback(
+        (idx: number) => {
+            if (!ttsSupported) return;
+            const queue = ttsQueueRef.current;
+            if (idx < 0 || idx >= queue.length) {
+                stopTts();
+                notify('خواندن صوتی متن به پایان رسید.', 'success');
+                return;
+            }
+            const el = queue[idx];
+            ttsIndexRef.current = idx;
+            setTtsStatus({ index: idx, total: queue.length });
+            clearTtsHighlight();
+            el.classList.add('is-tts-active');
+            el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+
+            let spokenText = '';
+            if (bilingualDisplay === 'translated') {
+                const trans = el.querySelectorAll('.bi-trans');
+                spokenText = trans.length
+                    ? Array.from(trans).map((n) => n.textContent?.trim() || '').join(' ')
+                    : el.textContent || '';
+            } else if (bilingualDisplay === 'original') {
+                const orig = el.querySelectorAll('.bi-orig');
+                spokenText = orig.length
+                    ? Array.from(orig).map((n) => n.textContent?.trim() || '').join(' ')
+                    : el.textContent || '';
+            } else {
+                spokenText = el.textContent || '';
+            }
+            spokenText = spokenText.replace(/\s+/g, ' ').trim();
+            if (!spokenText) {
+                speakBlockAt(idx + 1);
+                return;
+            }
+
+            window.speechSynthesis.cancel();
+            const utter = new SpeechSynthesisUtterance(spokenText);
+            utter.rate = ttsRate;
+            const chosenVoice = ttsVoices.find((v) => v.voiceURI === ttsVoiceURI);
+            if (chosenVoice) {
+                utter.voice = chosenVoice;
+                utter.lang = chosenVoice.lang;
+            } else {
+                utter.lang = 'fa-IR';
+            }
+            utter.onend = () => {
+                if (!ttsActiveRef.current) return;
+                speakBlockAt(idx + 1);
+            };
+            utter.onerror = (ev) => {
+                if (ev.error === 'interrupted' || ev.error === 'canceled') return;
+                ttsActiveRef.current = false;
+                setTtsPlaying(false);
+                setTtsPaused(false);
+            };
+            window.speechSynthesis.speak(utter);
+            setTtsPlaying(true);
+            setTtsPaused(false);
+        },
+        [bilingualDisplay, clearTtsHighlight, notify, stopTts, ttsRate, ttsSupported, ttsVoiceURI, ttsVoices]
+    );
+
+    const startOrToggleTts = () => {
+        if (!ttsSupported) {
+            notify('مرورگر شما از خواندن صوتی آفلاین (TTS) پشتیبانی نمی‌کند.', 'info');
+            return;
+        }
+        setTtsOpen(true);
+        if (ttsPlaying && !ttsPaused) {
+            window.speechSynthesis.pause();
+            setTtsPaused(true);
+            return;
+        }
+        if (ttsPlaying && ttsPaused) {
+            window.speechSynthesis.resume();
+            setTtsPaused(false);
+            return;
+        }
+        const queue = collectTtsBlocks();
+        if (!queue.length) {
+            notify('متنی برای خواندن صوتی پیدا نشد.', 'info');
+            return;
+        }
+        ttsQueueRef.current = queue;
+        const container = contentRef.current;
+        let startIdx = 0;
+        if (container) {
+            const top = container.getBoundingClientRect().top;
+            const visibleIdx = queue.findIndex((el) => el.getBoundingClientRect().bottom > top + 40);
+            if (visibleIdx >= 0) startIdx = visibleIdx;
+        }
+        ttsActiveRef.current = true;
+        speakBlockAt(startIdx);
+    };
+
+    const handleTextSelection = () => {
+        const selection = window.getSelection();
+        const container = contentRef.current;
+        if (!selection || !container || selection.rangeCount === 0 || selection.isCollapsed) {
+            setSelPopover(null);
+            return;
+        }
+        const range = selection.getRangeAt(0);
+        if (!container.contains(range.commonAncestorContainer)) {
+            setSelPopover(null);
+            return;
+        }
+        const text = selection.toString().replace(/\s+/g, ' ').trim();
+        if (text.length < 3 || text.length > 1800) {
+            setSelPopover(null);
+            return;
+        }
+        const startEl =
+            range.startContainer.nodeType === Node.ELEMENT_NODE
+                ? (range.startContainer as Element)
+                : range.startContainer.parentElement;
+        if (!startEl?.closest('.book-page__body')) {
+            setSelPopover(null);
+            return;
+        }
+        const pageEl = startEl.closest('.book-page') as HTMLElement | null;
+        const rect = range.getBoundingClientRect();
+        const top = Math.max(66, Math.min(window.innerHeight - 90, rect.top - 52));
+        const left = Math.max(150, Math.min(window.innerWidth - 150, rect.left + rect.width / 2));
+        setSelPopover({
+            quote: text,
+            pageIndex: Number(pageEl?.dataset.index || pageIndexRef.current || 0),
+            pageLabel: pageEl?.dataset.label || `صفحهٔ ${faNumber(pageIndexRef.current + 1)}`,
+            top,
+            left
+        });
+    };
+
+    const quickAddHighlight = async (color: HighlightColor) => {
+        if (!selPopover || !onAddHighlight) {
+            notify('ذخیرهٔ هایلایت در دسترس نیست.', 'info');
+            return;
+        }
+        try {
+            await onAddHighlight({
+                quote: selPopover.quote,
+                note: '',
+                color,
+                pageIndex: selPopover.pageIndex,
+                pageLabel: selPopover.pageLabel
+            });
+            window.getSelection()?.removeAllRanges();
+            setSelPopover(null);
+            notify('هایلایت ذخیره شد.', 'success');
+        } catch (err) {
+            notify(err instanceof Error ? err.message : 'ذخیرهٔ هایلایت انجام نشد.', 'error');
+        }
+    };
+
+    const openNoteDraftFromSelection = () => {
+        if (!selPopover) return;
+        setHlDraft({
+            quote: selPopover.quote,
+            note: '',
+            color: 'amber',
+            pageIndex: selPopover.pageIndex,
+            pageLabel: selPopover.pageLabel
+        });
+        window.getSelection()?.removeAllRanges();
+        setSelPopover(null);
+    };
+
+    const saveHighlightDraft = async () => {
+        if (!hlDraft || hlBusy) return;
+        setHlBusy(true);
+        try {
+            if (hlDraft.id && onUpdateHighlight) {
+                await onUpdateHighlight(hlDraft.id, { note: hlDraft.note.trim(), color: hlDraft.color });
+                notify('یادداشت به‌روزرسانی شد.', 'success');
+            } else if (onAddHighlight) {
+                await onAddHighlight({
+                    quote: hlDraft.quote,
+                    note: hlDraft.note.trim(),
+                    color: hlDraft.color,
+                    pageIndex: hlDraft.pageIndex,
+                    pageLabel: hlDraft.pageLabel
+                });
+                notify('هایلایت و یادداشت ذخیره شد.', 'success');
+            }
+            setHlDraft(null);
+        } catch (err) {
+            notify(err instanceof Error ? err.message : 'ذخیره انجام نشد.', 'error');
+        } finally {
+            setHlBusy(false);
+        }
+    };
+
+    const deleteHighlightDraft = async () => {
+        if (!hlDraft?.id || !onDeleteHighlight || hlBusy) return;
+        setHlBusy(true);
+        try {
+            await onDeleteHighlight(hlDraft.id);
+            notify('هایلایت حذف شد.', 'info');
+            setHlDraft(null);
+        } catch (err) {
+            notify(err instanceof Error ? err.message : 'حذف انجام نشد.', 'error');
+        } finally {
+            setHlBusy(false);
+        }
+    };
+
+    const jumpToPage = (pageIndex: number, scrollTop?: number) => {
+        const container = contentRef.current;
+        if (!container) return;
+        if (typeof scrollTop === 'number' && scrollTop > 0) {
+            container.scrollTo({ top: scrollTop, behavior: 'smooth' });
+            return;
+        }
+        const pageEl = container.querySelector<HTMLElement>(`.book-page[data-index="${pageIndex}"]`);
+        if (pageEl) {
+            const cRect = container.getBoundingClientRect();
+            const pRect = pageEl.getBoundingClientRect();
+            container.scrollTo({
+                top: Math.max(0, container.scrollTop + pRect.top - cRect.top - 16),
+                behavior: 'smooth'
+            });
+            pageEl.classList.add('flash');
+            setTimeout(() => pageEl.classList.remove('flash'), 2000);
+        }
+    };
+
     const changeFont = (delta: number) => {
         const next = Math.min(180, Math.max(70, fontSize + delta));
         setFontSize(next);
         localStorage.setItem(FONT_KEY, String(next));
+        onReaderFontSizeChange?.(next);
     };
 
-    const saveBookmark = () => {
+    const saveBookmark = async (customLabel?: string) => {
         const position = contentRef.current?.scrollTop || 0;
         localStorage.setItem(bookmarkKey, String(position));
         setBookmark(position);
+        const currentPageEl = contentRef.current?.querySelector<HTMLElement>(
+            `.book-page[data-index="${pageIndexRef.current}"]`
+        );
+        const pageLabel =
+            currentPageEl?.dataset.label || `صفحهٔ ${faNumber(pageIndexRef.current + 1)}`;
+        if (onAddBookmark) {
+            try {
+                await onAddBookmark({
+                    label: customLabel?.trim() || `${pageLabel}`,
+                    pageIndex: pageIndexRef.current,
+                    pageLabel,
+                    scrollTop: position
+                });
+                setBookmarkLabel('');
+                notify('نشانک جدید در سرور ذخیره شد.', 'success');
+                return;
+            } catch (err) {
+                notify(err instanceof Error ? err.message : 'ذخیرهٔ نشانک انجام نشد.', 'error');
+            }
+        }
         notify('جای مطالعه ذخیره شد.');
     };
 
     const goToBookmark = () => {
-        if (bookmark === null) return;
-        contentRef.current?.scrollTo({ top: bookmark, behavior: 'smooth' });
+        const target = bookBookmarks[0]?.scrollTop ?? bookmark;
+        if (target === null) return;
+        contentRef.current?.scrollTo({ top: target, behavior: 'smooth' });
     };
 
     const toggleRead = async () => {
@@ -681,6 +1228,23 @@ export function Reader({
 
     const handleContentClick = (event: React.MouseEvent) => {
         const targetEl = event.target as HTMLElement;
+        const hlMark = targetEl.closest('mark.reader-hl') as HTMLElement | null;
+        if (hlMark && hlMark.dataset.hlId) {
+            const matched = bookHighlights.find((h) => h.id === hlMark.dataset.hlId);
+            if (matched) {
+                event.preventDefault();
+                event.stopPropagation();
+                setHlDraft({
+                    id: matched.id,
+                    quote: matched.quote,
+                    note: matched.note,
+                    color: matched.color,
+                    pageIndex: matched.pageIndex,
+                    pageLabel: matched.pageLabel
+                });
+                return;
+            }
+        }
         if (biEditMode || event.altKey) {
             const biTrans = targetEl.closest('.bi-trans') as HTMLElement | null;
             if (biTrans) {
@@ -868,6 +1432,28 @@ export function Reader({
                         <IconButton icon="edit" label="ویرایش مشخصات" onClick={onEdit} />
                         <IconButton icon="type" label="ویرایش متن کتاب" onClick={openContentEditor} />
                         <IconButton icon="copy" label="کپی متن با آدرس کتاب" onClick={() => void copyCitation()} />
+                        {hasLinkedAudio && onToggleLinkedAudio ? (
+                            <IconButton
+                                icon="headphones"
+                                label={isAudioPlaying ? 'توقف کتاب صوتی همراه' : 'پخش کتاب صوتی همراه'}
+                                active={isAudioPlaying}
+                                onClick={onToggleLinkedAudio}
+                            />
+                        ) : null}
+                        {ttsSupported ? (
+                            <IconButton
+                                icon={ttsPlaying && !ttsPaused ? 'pause' : 'volume'}
+                                label="خواندن صوتی متن (آفلاین TTS)"
+                                active={ttsOpen}
+                                onClick={() => {
+                                    if (!ttsOpen) startOrToggleTts();
+                                    else {
+                                        stopTts();
+                                        setTtsOpen(false);
+                                    }
+                                }}
+                            />
+                        ) : null}
                         <IconButton icon="globe" label="ترجمهٔ خودکار کتاب" onClick={onTranslate} />
                         {onAssistant ? (
                             <IconButton icon="chat" label="دستیار هوش مصنوعی (گفت‌وگو و ترجمه)" onClick={onAssistant} />
@@ -1003,14 +1589,23 @@ export function Reader({
                     <div className="reader__group">
                         <IconButton
                             icon="bookmark"
-                            label={bookmark === null ? 'ذخیرهٔ جای مطالعه' : 'به‌روزرسانی نشان مطالعه'}
-                            active={bookmark !== null}
-                            onClick={saveBookmark}
+                            label="افزودن نشانک (کلید B)"
+                            active={bookBookmarks.length > 0 || bookmark !== null}
+                            onClick={() => void saveBookmark()}
+                        />
+                        <IconButton
+                            icon="quote"
+                            label={`یادداشت‌ها و هایلایت‌ها (${faNumber(bookHighlights.length)})`}
+                            active={tocOpen && sidebarTab === 'notes'}
+                            onClick={() => {
+                                setTocOpen(true);
+                                setSidebarTab('notes');
+                            }}
                         />
                         <IconButton
                             icon="restore"
-                            label="رفتن به جای ذخیره‌شده"
-                            disabled={bookmark === null}
+                            label="رفتن به آخرین نشانک"
+                            disabled={bookBookmarks.length === 0 && bookmark === null}
                             onClick={goToBookmark}
                         />
                         <IconButton
@@ -1035,44 +1630,286 @@ export function Reader({
                 </button>
             ) : null}
 
-            <div className="reader__body">
-                <aside className={cn('reader__toc', !tocOpen && 'is-collapsed')} aria-label="فهرست مطالب">
-                    <div className="reader__toc-head">
-                        <span>
-                            <Icon name="list" size={15} /> فهرست مطالب
+            {ttsOpen && ttsSupported ? (
+                <div className="reader-tts-bar" role="region" aria-label="پخش صوتی آفلاین متن">
+                    <div className="reader-tts-bar__main">
+                        <IconButton
+                            icon="skipBack"
+                            size={15}
+                            label="پاراگراف قبلی"
+                            onClick={() => {
+                                if (!ttsQueueRef.current.length) return;
+                                ttsActiveRef.current = true;
+                                speakBlockAt(Math.max(0, ttsIndexRef.current - 1));
+                            }}
+                        />
+                        <button
+                            type="button"
+                            className="reader-tts-bar__play"
+                            onClick={startOrToggleTts}
+                            title={ttsPlaying && !ttsPaused ? 'مکث' : 'پخش صوتی'}
+                        >
+                            <Icon name={ttsPlaying && !ttsPaused ? 'pause' : 'play'} size={14} />
+                        </button>
+                        <IconButton
+                            icon="skipForward"
+                            size={15}
+                            label="پاراگراف بعدی"
+                            onClick={() => {
+                                if (!ttsQueueRef.current.length) return;
+                                ttsActiveRef.current = true;
+                                speakBlockAt(Math.min(ttsQueueRef.current.length - 1, ttsIndexRef.current + 1));
+                            }}
+                        />
+                        <span className="reader-tts-bar__status">
+                            {ttsStatus.total > 0
+                                ? `بند ${faNumber(ttsStatus.index + 1)} از ${faNumber(ttsStatus.total)}`
+                                : 'آمادهٔ خواندن آفلاین متن'}
                         </span>
-                        <div className="reader__toc-actions">
-                            {collapsibleIds.length ? (
-                                <button
-                                    type="button"
-                                    className="reader__toc-toggle-all"
-                                    onClick={toggleAllToc}
-                                >
-                                    {allCollapsed ? 'باز کردن همه' : 'بستن همه'}
-                                </button>
-                            ) : null}
-                            <IconButton icon="close" label="بستن فهرست" size={15} onClick={() => setTocOpen(false)} />
+                    </div>
+                    <div className="reader-tts-bar__opts">
+                        <select
+                            className="reader-tts-bar__select"
+                            value={ttsRate}
+                            aria-label="سرعت خواندن"
+                            onChange={(e) => {
+                                const next = Number(e.target.value);
+                                setTtsRate(next);
+                                if (ttsPlaying) {
+                                    ttsActiveRef.current = true;
+                                    speakBlockAt(ttsIndexRef.current);
+                                }
+                            }}
+                        >
+                            {TTS_RATES.map((r) => (
+                                <option key={r} value={r}>
+                                    {faNumber(r)}×
+                                </option>
+                            ))}
+                        </select>
+                        {ttsVoices.length > 0 ? (
+                            <select
+                                className="reader-tts-bar__select reader-tts-bar__select--voice"
+                                value={ttsVoiceURI}
+                                aria-label="انتخاب صدا"
+                                onChange={(e) => {
+                                    setTtsVoiceURI(e.target.value);
+                                }}
+                            >
+                                {ttsVoices.map((v) => (
+                                    <option key={v.voiceURI} value={v.voiceURI}>
+                                        {v.name} ({v.lang})
+                                    </option>
+                                ))}
+                            </select>
+                        ) : null}
+                        <IconButton
+                            icon="close"
+                            size={14}
+                            label="بستن پخش صوتی"
+                            onClick={() => {
+                                stopTts();
+                                setTtsOpen(false);
+                            }}
+                        />
+                    </div>
+                </div>
+            ) : null}
+
+            <div className="reader__body">
+                <aside className={cn('reader__toc', !tocOpen && 'is-collapsed')} aria-label="پنل کناری کتاب">
+                    <div className="reader__sidebar-tabs" role="tablist">
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={sidebarTab === 'toc'}
+                            className={cn(sidebarTab === 'toc' && 'is-active')}
+                            onClick={() => setSidebarTab('toc')}
+                        >
+                            <Icon name="list" size={14} /> فهرست
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={sidebarTab === 'bookmarks'}
+                            className={cn(sidebarTab === 'bookmarks' && 'is-active')}
+                            onClick={() => setSidebarTab('bookmarks')}
+                        >
+                            <Icon name="bookmark" size={14} /> نشانک‌ها
+                            {bookBookmarks.length ? <em>{faNumber(bookBookmarks.length)}</em> : null}
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={sidebarTab === 'notes'}
+                            className={cn(sidebarTab === 'notes' && 'is-active')}
+                            onClick={() => setSidebarTab('notes')}
+                        >
+                            <Icon name="quote" size={14} /> یادداشت
+                            {bookHighlights.length ? <em>{faNumber(bookHighlights.length)}</em> : null}
+                        </button>
+                    </div>
+
+                    {sidebarTab === 'toc' ? (
+                        <>
+                            <div className="reader__toc-head">
+                                <span>فهرست مطالب</span>
+                                <div className="reader__toc-actions">
+                                    {collapsibleIds.length ? (
+                                        <button
+                                            type="button"
+                                            className="reader__toc-toggle-all"
+                                            onClick={toggleAllToc}
+                                        >
+                                            {allCollapsed ? 'باز کردن همه' : 'بستن همه'}
+                                        </button>
+                                    ) : null}
+                                    <IconButton icon="close" label="بستن پنل" size={15} onClick={() => setTocOpen(false)} />
+                                </div>
+                            </div>
+                            <div className="reader__toc-list">
+                                {toc.length ? (
+                                    <TocBranch
+                                        nodes={tocTree}
+                                        activeIndex={activeSection}
+                                        collapsed={collapsed}
+                                        onToggle={toggleTocNode}
+                                        onGo={scrollToSection}
+                                    />
+                                ) : (
+                                    <p className="reader__toc-empty">فهرستی برای این کتاب پیدا نشد.</p>
+                                )}
+                            </div>
+                        </>
+                    ) : sidebarTab === 'bookmarks' ? (
+                        <div className="reader-side-pane">
+                            <div className="reader-side-pane__add">
+                                <input
+                                    className="input"
+                                    value={bookmarkLabel}
+                                    onChange={(e) => setBookmarkLabel(e.target.value)}
+                                    placeholder="نام نشانک (مثلاً: بحث اصلی)…"
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') void saveBookmark(bookmarkLabel);
+                                    }}
+                                />
+                                <Button variant="primary" size="sm" icon="plus" onClick={() => void saveBookmark(bookmarkLabel)}>
+                                    ثبت
+                                </Button>
+                            </div>
+                            <div className="reader-side-pane__list">
+                                {bookBookmarks.length === 0 ? (
+                                    <p className="reader__toc-empty">هنوز نشانکی ثبت نکرده‌اید. روی «ثبت» بزنید یا کلید B را فشار دهید.</p>
+                                ) : (
+                                    bookBookmarks.map((bm) => (
+                                        <div key={bm.id} className="reader-bm-item">
+                                            <button
+                                                type="button"
+                                                className="reader-bm-item__go"
+                                                onClick={() => jumpToPage(bm.pageIndex, bm.scrollTop)}
+                                            >
+                                                <Icon name="bookmark" size={14} />
+                                                <div>
+                                                    <strong>{bm.label}</strong>
+                                                    <small>{bm.pageLabel}</small>
+                                                </div>
+                                            </button>
+                                            {onDeleteBookmark ? (
+                                                <button
+                                                    type="button"
+                                                    className="reader-bm-item__del"
+                                                    title="حذف نشانک"
+                                                    onClick={() => void onDeleteBookmark(bm.id)}
+                                                >
+                                                    <Icon name="trash" size={14} />
+                                                </button>
+                                            ) : null}
+                                        </div>
+                                    ))
+                                )}
+                            </div>
                         </div>
-                    </div>
-                    <div className="reader__toc-list">
-                        {toc.length ? (
-                            <TocBranch
-                                nodes={tocTree}
-                                activeIndex={activeSection}
-                                collapsed={collapsed}
-                                onToggle={toggleTocNode}
-                                onGo={scrollToSection}
-                            />
-                        ) : (
-                            <p className="reader__toc-empty">فهرستی برای این کتاب پیدا نشد.</p>
-                        )}
-                    </div>
+                    ) : (
+                        <div className="reader-side-pane">
+                            <div className="reader-side-pane__head-actions">
+                                <a
+                                    className="btn btn--soft btn--sm"
+                                    href={api.studyExportUrl(book.filename)}
+                                    download
+                                >
+                                    <Icon name="download" size={14} /> خروجی MD
+                                </a>
+                                {onOpenNotesView ? (
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => {
+                                            onClose();
+                                            onOpenNotesView();
+                                        }}
+                                    >
+                                        همهٔ یادداشت‌ها
+                                    </Button>
+                                ) : null}
+                            </div>
+                            <div className="reader-side-pane__list">
+                                {bookHighlights.length === 0 ? (
+                                    <p className="reader__toc-empty">
+                                        بخشی از متن کتاب را انتخاب کنید تا آن را هایلایت کنید یا یادداشت حاشیه بنویسید.
+                                    </p>
+                                ) : (
+                                    bookHighlights.map((hl) => (
+                                        <div key={hl.id} className={`reader-hl-item reader-hl-item--${hl.color}`}>
+                                            <button
+                                                type="button"
+                                                className="reader-hl-item__go"
+                                                onClick={() => jumpToPage(hl.pageIndex)}
+                                            >
+                                                <blockquote>«{hl.quote}»</blockquote>
+                                                {hl.note ? <p>{hl.note}</p> : null}
+                                                <small>{hl.pageLabel}</small>
+                                            </button>
+                                            <div className="reader-hl-item__actions">
+                                                <button
+                                                    type="button"
+                                                    title="ویرایش یادداشت و رنگ"
+                                                    onClick={() =>
+                                                        setHlDraft({
+                                                            id: hl.id,
+                                                            quote: hl.quote,
+                                                            note: hl.note,
+                                                            color: hl.color,
+                                                            pageIndex: hl.pageIndex,
+                                                            pageLabel: hl.pageLabel
+                                                        })
+                                                    }
+                                                >
+                                                    <Icon name="edit" size={13} />
+                                                </button>
+                                                {onDeleteHighlight ? (
+                                                    <button
+                                                        type="button"
+                                                        title="حذف هایلایت"
+                                                        onClick={() => void onDeleteHighlight(hl.id)}
+                                                    >
+                                                        <Icon name="trash" size={13} />
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        </div>
+                    )}
                 </aside>
 
                 <div
                     className="reader__scroll"
                     ref={contentRef}
                     onScroll={() => updateScroll()}
+                    onMouseUp={handleTextSelection}
+                    onKeyUp={handleTextSelection}
                     onClick={handleContentClick}
                     style={{ ['--reader-font' as string]: `${fontSize}%` }}
                 >
@@ -1204,6 +2041,110 @@ export function Reader({
                                 onChange={(event) =>
                                     setBiModal((cur) => (cur ? { ...cur, transDraft: event.target.value } : cur))
                                 }
+                            />
+                        </label>
+                    </div>
+                ) : null}
+            </Modal>
+            {selPopover && onAddHighlight ? (
+                <div
+                    className="reader-sel-popover"
+                    style={{ top: `${selPopover.top}px`, left: `${selPopover.left}px` }}
+                    role="toolbar"
+                    aria-label="ابزار متن انتخاب‌شده"
+                    onMouseDown={(e) => e.stopPropagation()}
+                >
+                    <div className="reader-sel-popover__colors">
+                        {HIGHLIGHT_COLORS.map((c) => (
+                            <button
+                                key={c.value}
+                                type="button"
+                                className={`hl-swatch hl-swatch--${c.value}`}
+                                title={`هایلایت ${c.label}`}
+                                onClick={() => void quickAddHighlight(c.value)}
+                            />
+                        ))}
+                    </div>
+                    <span className="reader-sel-popover__sep" />
+                    <button type="button" className="reader-sel-popover__btn" onClick={openNoteDraftFromSelection}>
+                        <Icon name="quote" size={13} /> یادداشت
+                    </button>
+                    <button
+                        type="button"
+                        className="reader-sel-popover__btn"
+                        onClick={() => {
+                            void copyCitation();
+                            setSelPopover(null);
+                        }}
+                    >
+                        <Icon name="copy" size={13} /> کپی
+                    </button>
+                </div>
+            ) : null}
+
+            <Modal
+                open={Boolean(hlDraft)}
+                title={hlDraft?.id ? 'ویرایش هایلایت و یادداشت' : 'افزودن یادداشت حاشیه'}
+                kicker={hlDraft?.pageLabel || ''}
+                icon="quote"
+                size="md"
+                onClose={() => !hlBusy && setHlDraft(null)}
+                footer={
+                    <>
+                        {hlDraft?.id && onDeleteHighlight ? (
+                            <Button
+                                variant="danger"
+                                size="sm"
+                                icon="trash"
+                                disabled={hlBusy}
+                                onClick={() => void deleteHighlightDraft()}
+                            >
+                                حذف
+                            </Button>
+                        ) : null}
+                        <Button variant="soft" size="sm" disabled={hlBusy} onClick={() => setHlDraft(null)}>
+                            انصراف
+                        </Button>
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            icon="save"
+                            disabled={hlBusy}
+                            onClick={() => void saveHighlightDraft()}
+                        >
+                            {hlBusy ? 'در حال ذخیره…' : 'ذخیره'}
+                        </Button>
+                    </>
+                }
+            >
+                {hlDraft ? (
+                    <div className="hl-modal">
+                        <blockquote className={`hl-modal__quote hl-modal__quote--${hlDraft.color}`}>
+                            «{hlDraft.quote}»
+                        </blockquote>
+                        <div className="hl-modal__colors">
+                            <span>رنگ هایلایت:</span>
+                            {HIGHLIGHT_COLORS.map((c) => (
+                                <button
+                                    key={c.value}
+                                    type="button"
+                                    className={cn(
+                                        `hl-swatch hl-swatch--${c.value}`,
+                                        hlDraft.color === c.value && 'is-active'
+                                    )}
+                                    title={c.label}
+                                    onClick={() => setHlDraft((cur) => (cur ? { ...cur, color: c.value } : cur))}
+                                />
+                            ))}
+                        </div>
+                        <label className="hl-modal__field">
+                            <span>یادداشت حاشیه</span>
+                            <textarea
+                                className="input textarea"
+                                rows={4}
+                                value={hlDraft.note}
+                                placeholder="تحلیل، پرسش یا خلاصهٔ خودتان از این بخش…"
+                                onChange={(e) => setHlDraft((cur) => (cur ? { ...cur, note: e.target.value } : cur))}
                             />
                         </label>
                     </div>

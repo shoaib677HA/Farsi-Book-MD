@@ -22,6 +22,7 @@ import { DIST_DIR } from './config.js';
 import { parseFrontmatter, resolveBookPath } from './library.js';
 import { HttpError } from './http.js';
 import { measureText } from './text-stats.js';
+import { getBookStudyState, type BookStudyRecord } from './study-state.js';
 import { createZip } from './zip.js';
 
 const execFileAsync = promisify(execFile);
@@ -668,6 +669,7 @@ function coverHtml(doc: DocumentModel): string {
 
     return (
         `<header class="cover">` +
+        `<div class="cover__badge">نسخهٔ مطالعهٔ آفلاین</div>` +
         `<p class="cover__kicker">کتابخانهٔ فارسی MD</p>` +
         `<h1>${escapeHtml(doc.title)}</h1>` +
         `<div class="cover__rule" aria-hidden="true"></div>` +
@@ -681,6 +683,50 @@ function coverHtml(doc: DocumentModel): string {
             .map((item) => `<div><dt>${item.label}</dt><dd>${item.value}</dd></div>`)
             .join('')}</dl>` +
         `</header>`
+    );
+}
+
+function studyAppendixHtml(study?: BookStudyRecord | null): string {
+    if (!study) return '';
+    const highlights = study.highlights || [];
+    const bookmarks = study.bookmarks || [];
+    if (!highlights.length && !bookmarks.length) return '';
+
+    const bmHtml = bookmarks.length
+        ? `<div class="appendix-block"><h3>نشانک‌های ذخیره‌شده</h3><ul class="appendix-bms">` +
+          bookmarks
+              .map(
+                  (bm) =>
+                      `<li><a href="#page-${bm.pageIndex + 1}"><strong>${escapeHtml(bm.label)}</strong>` +
+                      `<span>${escapeHtml(bm.pageLabel || `صفحه ${toPersianDigits(bm.pageIndex + 1)}`)}</span></a></li>`
+              )
+              .join('') +
+          `</ul></div>`
+        : '';
+
+    const hlHtml = highlights.length
+        ? `<div class="appendix-block"><h3>هایلایت‌ها و یادداشت‌های حاشیه</h3><div class="appendix-hls">` +
+          highlights
+              .map(
+                  (hl) =>
+                      `<article class="appendix-hl appendix-hl--${escapeHtml(hl.color || 'amber')}">` +
+                      `<blockquote>«${escapeHtml(hl.quote)}»</blockquote>` +
+                      (hl.note ? `<p class="appendix-hl__note">${escapeHtml(hl.note)}</p>` : '') +
+                      `<footer><a href="#page-${hl.pageIndex + 1}">${escapeHtml(
+                          hl.pageLabel || `صفحه ${toPersianDigits(hl.pageIndex + 1)}`
+                      )}</a></footer>` +
+                      `</article>`
+              )
+              .join('') +
+          `</div></div>`
+        : '';
+
+    return (
+        `<section class="study-appendix" id="study-appendix">` +
+        `<div class="study-appendix__head"><span>پیوست مطالعه</span><h2>یادداشت‌ها، نقل‌قول‌ها و نشانک‌های من</h2></div>` +
+        bmHtml +
+        hlHtml +
+        `</section>`
     );
 }
 
@@ -1624,10 +1670,16 @@ html[data-focus="true"] .focus-exit { display: inline-flex; }
         --page-bg: #ffffff !important;
         --code-bg: #f8fafc !important;
     }
-    html, body { background: #ffffff !important; color: #111827 !important; }
+    html, body {
+        background: #ffffff !important;
+        color: #111827 !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
     body { padding: 0; font-size: 11pt; line-height: 1.95; }
+    p { orphans: 3; widows: 3; }
     .no-print { display: none !important; }
-    .cover, .toc, .page {
+    .cover, .toc, .page, .study-appendix {
         max-width: none;
         margin: 0;
         border: none;
@@ -1635,18 +1687,203 @@ html[data-focus="true"] .focus-exit { display: inline-flex; }
         box-shadow: none;
         padding: 0;
     }
-    .cover { padding: 34mm 14mm; border: none; }
-    .toc { padding: 0 0 10mm; }
+    .cover {
+        padding: 36mm 14mm 20mm;
+        border: none;
+        break-after: page;
+        page-break-after: always;
+    }
+    .toc {
+        padding: 0 0 10mm;
+        break-after: page;
+        page-break-after: always;
+    }
     .page { break-after: page; page-break-after: always; }
-    .page__head { border-bottom-color: #e2e8f0; margin-bottom: 14px; padding-bottom: 8px; }
+    .study-appendix { break-before: page; page-break-before: always; padding-top: 6mm; }
+    .page__head { border-bottom-color: #cbd5e1; margin-bottom: 14px; padding-bottom: 8px; }
     a { color: inherit; text-decoration: none; }
     h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
-    table, pre, blockquote, .callout, .footnotes li { break-inside: avoid; page-break-inside: avoid; }
+    table, pre, blockquote, .callout, .footnotes li, .appendix-hl { break-inside: avoid; page-break-inside: avoid; }
     .table-scroll { overflow: visible; border: none; }
     thead { display: table-header-group; }
     th { background: #eef2ff !important; }
 }
-@page { size: A4; margin: 18mm 16mm 20mm; }
+@page {
+    size: A4;
+    margin: 20mm 16mm 22mm;
+    @bottom-center {
+        content: counter(page, persian);
+        font-family: 'Vazirmatn', Tahoma, sans-serif;
+        font-size: 9pt;
+        color: #64748b;
+    }
+}
+@page :first {
+    margin: 14mm;
+    @bottom-center { content: none; }
+}
+
+/* ---- Modern offline reader enhancements ---- */
+.cover__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--accent-ink);
+    background: var(--accent-soft);
+    border: 1px solid var(--line);
+    padding: 4px 12px;
+    border-radius: 99px;
+    margin-bottom: 14px;
+}
+.toc li a {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border-bottom: 1px dashed var(--line);
+}
+.toc li a:hover { background: var(--surface-soft); }
+.toc__pg {
+    margin-inline-start: auto;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.82rem;
+    color: var(--muted);
+    font-weight: 700;
+}
+.study-appendix {
+    max-width: var(--measure, 820px);
+    margin: 28px auto 60px;
+    background: var(--page-bg);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 32px 34px;
+    box-shadow: 0 18px 40px -28px rgba(15, 23, 42, 0.25);
+}
+.study-appendix__head {
+    border-bottom: 2px solid var(--line);
+    padding-bottom: 14px;
+    margin-bottom: 20px;
+}
+.study-appendix__head span {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--accent-ink);
+    margin-bottom: 4px;
+}
+.study-appendix__head h2 { margin: 0; font-size: 1.35rem; }
+.appendix-block { margin-top: 22px; }
+.appendix-block h3 { font-size: 1rem; margin: 0 0 12px; color: var(--ink-soft); }
+.appendix-bms { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+.appendix-bms a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    text-decoration: none;
+    color: var(--ink);
+    background: var(--surface-soft);
+}
+.appendix-bms a span { font-size: 0.8rem; color: var(--muted); }
+.appendix-hls { display: grid; gap: 12px; }
+.appendix-hl {
+    border-radius: 12px;
+    padding: 12px 16px;
+    border: 1px solid var(--line);
+    border-inline-start-width: 4px;
+    background: var(--surface-soft);
+}
+.appendix-hl--amber { border-inline-start-color: #d97706; background: rgba(251, 191, 36, 0.12); }
+.appendix-hl--emerald { border-inline-start-color: #059669; background: rgba(16, 185, 129, 0.1); }
+.appendix-hl--sky { border-inline-start-color: #0284c7; background: rgba(56, 189, 248, 0.12); }
+.appendix-hl--rose { border-inline-start-color: #e11d48; background: rgba(244, 63, 94, 0.1); }
+.appendix-hl blockquote { margin: 0; border: none; padding: 0; background: none; font-size: 0.96rem; }
+.appendix-hl__note { margin: 8px 0 0; font-size: 0.88rem; color: var(--ink-soft); }
+.appendix-hl footer { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+.appendix-hl footer a { color: var(--accent-ink); text-decoration: none; }
+
+mark.offline-hl {
+    color: inherit;
+    border-radius: 4px;
+    padding: 0 2px;
+    cursor: pointer;
+    box-decoration-break: clone;
+}
+mark.offline-hl--amber { background: rgba(251, 191, 36, 0.42); }
+mark.offline-hl--emerald { background: rgba(52, 211, 153, 0.36); }
+mark.offline-hl--sky { background: rgba(56, 189, 248, 0.36); }
+mark.offline-hl--rose { background: rgba(251, 113, 133, 0.34); }
+.is-tts-speaking {
+    background: rgba(99, 102, 241, 0.12) !important;
+    box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.1);
+    border-radius: 8px;
+}
+.reading-eta {
+    font-size: 0.74rem;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.offline-sel-bar {
+    position: fixed;
+    z-index: 95;
+    transform: translateX(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 12px;
+    background: var(--paper);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 12px 28px -12px rgba(15, 23, 42, 0.35);
+}
+.offline-sel-bar[hidden] { display: none; }
+.sw-dot {
+    width: 20px;
+    height: 20px;
+    border-radius: 99px;
+    border: 2px solid transparent;
+    cursor: pointer;
+}
+.sw-dot--amber { background: #f59e0b; }
+.sw-dot--emerald { background: #10b981; }
+.sw-dot--sky { background: #0ea5e9; }
+.sw-dot--rose { background: #f43f5e; }
+.help-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    background: rgba(15, 23, 42, 0.52);
+    display: grid;
+    place-items: center;
+    padding: 16px;
+}
+.help-modal[hidden] { display: none; }
+.help-modal__card {
+    width: min(440px, 100%);
+    background: var(--paper);
+    color: var(--ink);
+    border: 1px solid var(--line-strong);
+    border-radius: 16px;
+    padding: 20px 22px;
+    box-shadow: 0 24px 60px -20px rgba(0,0,0,0.45);
+}
+.help-modal__card h3 { margin: 0 0 12px; font-size: 1.05rem; }
+.help-grid { display: grid; gap: 8px; font-size: 0.88rem; }
+.help-grid div { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px dashed var(--line); padding-bottom: 6px; }
+.help-grid kbd {
+    background: var(--surface-soft);
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-family: inherit;
+    font-size: 0.78rem;
+}
 `;
 
 interface HtmlMetaPayload {
@@ -2376,11 +2613,228 @@ const HTML_READER_SCRIPT = `(function () {
     syncBookmarkButtons();
     updateSearchUi();
     onScroll();
+
+    /* ---- Offline enhancements: Reading ETA, TTS, Highlights & Shortcuts ---- */
+    var etaEl = document.getElementById('reading-eta');
+    function updateEta() {
+        if (!etaEl) return;
+        var totalMin = Number(meta.readingMinutes || 0);
+        if (!totalMin) { etaEl.textContent = ''; return; }
+        var maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        var ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll));
+        var rem = Math.max(0, Math.ceil(totalMin * (1 - ratio)));
+        etaEl.textContent = rem > 0 ? ('حدود ' + rem.toLocaleString('fa-IR') + ' دقیقه مانده') : 'پایان کتاب';
+    }
+    window.addEventListener('scroll', updateEta, { passive: true });
+    updateEta();
+
+    // Keyboard shortcuts help modal
+    var helpModal = document.getElementById('help-modal');
+    var btnHelp = document.getElementById('btn-help');
+    var btnHelpClose = document.getElementById('help-close');
+    if (btnHelp && helpModal) {
+        btnHelp.addEventListener('click', function () { helpModal.hidden = false; });
+    }
+    if (btnHelpClose && helpModal) {
+        btnHelpClose.addEventListener('click', function () { helpModal.hidden = true; });
+    }
+    if (helpModal) {
+        helpModal.addEventListener('click', function (ev) { if (ev.target === helpModal) helpModal.hidden = true; });
+    }
+    document.addEventListener('keydown', function (ev) {
+        var tag = (ev.target && ev.target.tagName) ? ev.target.tagName.toLowerCase() : '';
+        if (tag === 'input' || tag === 'textarea') return;
+        if (ev.key === '?' && helpModal) { ev.preventDefault(); helpModal.hidden = !helpModal.hidden; }
+        if (ev.key === 'Escape' && helpModal && !helpModal.hidden) { helpModal.hidden = true; }
+    });
+
+    // Offline Text-to-Speech (speechSynthesis)
+    var btnTts = document.getElementById('btn-tts');
+    var ttsPlaying = false;
+    var ttsQueue = [];
+    var ttsIdx = 0;
+    function clearTtsMark() {
+        var prev = document.querySelectorAll('.is-tts-speaking');
+        for (var i = 0; i < prev.length; i++) prev[i].classList.remove('is-tts-speaking');
+    }
+    function stopOfflineTts() {
+        ttsPlaying = false;
+        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        clearTtsMark();
+        if (btnTts) { btnTts.textContent = 'خواندن متن'; btnTts.setAttribute('aria-pressed', 'false'); }
+    }
+    function speakNext() {
+        if (!ttsPlaying || ttsIdx >= ttsQueue.length) { stopOfflineTts(); return; }
+        var el = ttsQueue[ttsIdx];
+        clearTtsMark();
+        el.classList.add('is-tts-speaking');
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        var txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt) { ttsIdx++; speakNext(); return; }
+        var u = new SpeechSynthesisUtterance(txt);
+        u.lang = 'fa-IR';
+        var voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
+        for (var i = 0; i < voices.length; i++) {
+            if (/^fa/i.test(voices[i].lang)) { u.voice = voices[i]; u.lang = voices[i].lang; break; }
+        }
+        u.onend = function () { if (ttsPlaying) { ttsIdx++; speakNext(); } };
+        u.onerror = function () { stopOfflineTts(); };
+        window.speechSynthesis.speak(u);
+    }
+    if (btnTts) {
+        if (!('speechSynthesis' in window)) {
+            btnTts.style.display = 'none';
+        } else {
+            btnTts.addEventListener('click', function () {
+                if (ttsPlaying) { stopOfflineTts(); return; }
+                ttsQueue = Array.prototype.slice.call(document.querySelectorAll('.page p, .page h1, .page h2, .page h3, .page li, .page blockquote'));
+                if (!ttsQueue.length) return;
+                ttsIdx = 0;
+                for (var i = 0; i < ttsQueue.length; i++) {
+                    if (ttsQueue[i].getBoundingClientRect().bottom > 80) { ttsIdx = i; break; }
+                }
+                ttsPlaying = true;
+                btnTts.textContent = 'توقف صدا';
+                btnTts.setAttribute('aria-pressed', 'true');
+                speakNext();
+            });
+            window.addEventListener('beforeunload', stopOfflineTts);
+        }
+    }
+
+    // Inline Offline Highlights & Markdown Export (persisted in localStorage)
+    var hlKey = 'md-export-hls:' + (meta.bookKey || 'book');
+    var hlItems = [];
+    try { hlItems = JSON.parse(localStorage.getItem(hlKey) || '[]') || []; } catch (_) { hlItems = []; }
+    var selBar = document.getElementById('offline-sel-bar');
+    var activeSelection = null;
+
+    function saveOfflineHls() {
+        try { localStorage.setItem(hlKey, JSON.stringify(hlItems)); } catch (_) {}
+    }
+    function paintOfflineHls() {
+        var old = document.querySelectorAll('mark.offline-hl');
+        for (var i = 0; i < old.length; i++) {
+            var m = old[i];
+            var p = m.parentNode;
+            if (!p) continue;
+            while (m.firstChild) p.insertBefore(m.firstChild, m);
+            p.removeChild(m);
+            p.normalize();
+        }
+        hlItems.forEach(function (item) {
+            var needle = (item.quote || '').slice(0, 60);
+            if (needle.length < 3) return;
+            var scope = document.getElementById('page-' + item.page) || document.body;
+            var walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, null);
+            var n;
+            while ((n = walker.nextNode())) {
+                if (!n.parentElement || n.parentElement.closest('mark, script, style, .no-print')) continue;
+                var val = n.textContent || '';
+                var at = val.indexOf(needle);
+                if (at >= 0) {
+                    var len = Math.min(item.quote.length, val.length - at);
+                    var mark = document.createElement('mark');
+                    mark.className = 'offline-hl offline-hl--' + (item.color || 'amber');
+                    mark.title = item.note ? (item.note + ' (برای حذف کلیک کنید)') : 'هایلایت (برای حذف کلیک کنید)';
+                    mark.dataset.hlId = item.id;
+                    mark.textContent = val.slice(at, at + len);
+                    var frag = document.createDocumentFragment();
+                    if (at > 0) frag.appendChild(document.createTextNode(val.slice(0, at)));
+                    frag.appendChild(mark);
+                    if (at + len < val.length) frag.appendChild(document.createTextNode(val.slice(at + len)));
+                    n.parentNode.replaceChild(frag, n);
+                    break;
+                }
+            }
+        });
+    }
+    paintOfflineHls();
+
+    document.addEventListener('mouseup', function (ev) {
+        if (!selBar) return;
+        if (ev.target && ev.target.closest && ev.target.closest('.offline-sel-bar')) return;
+        var sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.rangeCount) { selBar.hidden = true; return; }
+        var text = sel.toString().replace(/\s+/g, ' ').trim();
+        if (text.length < 3 || text.length > 1500) { selBar.hidden = true; return; }
+        var r = sel.getRangeAt(0);
+        var host = r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement;
+        var pageEl = host && host.closest ? host.closest('.page') : null;
+        if (!pageEl) { selBar.hidden = true; return; }
+        activeSelection = {
+            quote: text,
+            page: Number(pageEl.getAttribute('data-page-index') || 1),
+            label: pageEl.getAttribute('data-page-label') || ''
+        };
+        var rect = r.getBoundingClientRect();
+        selBar.style.top = Math.max(60, rect.top - 48) + 'px';
+        selBar.style.left = Math.max(120, Math.min(window.innerWidth - 120, rect.left + rect.width / 2)) + 'px';
+        selBar.hidden = false;
+    });
+
+    document.addEventListener('click', function (ev) {
+        var m = ev.target && ev.target.closest ? ev.target.closest('mark.offline-hl') : null;
+        if (m && m.dataset.hlId) {
+            hlItems = hlItems.filter(function (x) { return x.id !== m.dataset.hlId; });
+            saveOfflineHls();
+            paintOfflineHls();
+            if (typeof showToast === 'function') showToast('هایلایت حذف شد');
+        }
+    });
+
+    if (selBar) {
+        var colorBtns = selBar.querySelectorAll('[data-hl-color]');
+        for (var ci = 0; ci < colorBtns.length; ci++) {
+            colorBtns[ci].addEventListener('click', function () {
+                if (!activeSelection) return;
+                var color = this.getAttribute('data-hl-color') || 'amber';
+                hlItems.unshift({
+                    id: String(Date.now()),
+                    quote: activeSelection.quote,
+                    note: '',
+                    color: color,
+                    page: activeSelection.page,
+                    label: activeSelection.label
+                });
+                saveOfflineHls();
+                paintOfflineHls();
+                selBar.hidden = true;
+                if (window.getSelection) window.getSelection().removeAllRanges();
+                if (typeof showToast === 'function') showToast('هایلایت در مرورگر ذخیره شد');
+            });
+        }
+    }
+
+    var btnExportNotes = document.getElementById('btn-export-notes');
+    if (btnExportNotes) {
+        btnExportNotes.addEventListener('click', function () {
+            if (!hlItems.length) {
+                if (typeof showToast === 'function') showToast('هنوز هایلایتی ثبت نکرده‌اید');
+                return;
+            }
+            var lines = ['# یادداشت‌های ' + (meta.title || 'کتاب'), ''];
+            hlItems.forEach(function (h) {
+                lines.push('> ' + h.quote);
+                if (h.note) lines.push('', h.note);
+                lines.push('', '- ' + (h.label || ('صفحه ' + h.page)), '', '---', '');
+            });
+            var blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+            var url = URL.createObjectURL(blob);
+            var a = document.createElement('a');
+            a.href = url;
+            a.download = (meta.title || 'notes') + '-highlights.md';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 3000);
+        });
+    }
 })();`;
 
 async function renderHtmlDocument(
     doc: DocumentModel,
-    options: { autoPrint?: boolean } = {}
+    options: { autoPrint?: boolean; studyRecord?: BookStudyRecord | null } = {}
 ): Promise<string> {
     const fonts = await fontCss();
     const toc: TocEntry[] = [];
@@ -2564,11 +3018,34 @@ async function renderHtmlDocument(
         origFontSetting +
         `</div>` +
         `</div>` +
+        `<button type="button" class="bar-btn" id="btn-tts" aria-pressed="false" title="خواندن صوتی آفلاین متن">خواندن متن</button>` +
+        `<button type="button" class="bar-btn" id="btn-export-notes" title="خروجی Markdown هایلایت‌های ذخیره‌شده">یادداشت‌ها MD</button>` +
+        `<button type="button" class="bar-btn" id="btn-help" title="راهنمای میان‌برهای صفحه‌کلید (?)">؟</button>` +
         `<button type="button" class="bar-btn" id="btn-focus" aria-pressed="false" title="حالت تمرکز (F)">تمرکز</button>` +
         `<button type="button" class="bar-btn" id="btn-print" title="چاپ یا ذخیرهٔ PDF">چاپ / PDF</button>` +
+        `<span class="reading-eta" id="reading-eta"></span>` +
         `</div>` +
         `</div>` +
         `</header>` +
+        `<div class="offline-sel-bar no-print" id="offline-sel-bar" hidden>` +
+        `<button type="button" class="sw-dot sw-dot--amber" data-hl-color="amber" title="هایلایت کهربایی"></button>` +
+        `<button type="button" class="sw-dot sw-dot--emerald" data-hl-color="emerald" title="هایلایت زمردی"></button>` +
+        `<button type="button" class="sw-dot sw-dot--sky" data-hl-color="sky" title="هایلایت آسمانی"></button>` +
+        `<button type="button" class="sw-dot sw-dot--rose" data-hl-color="rose" title="هایلایت سرخابی"></button>` +
+        `</div>` +
+        `<div class="help-modal no-print" id="help-modal" hidden role="dialog" aria-label="میان‌برهای صفحه‌کلید">` +
+        `<div class="help-modal__card">` +
+        `<h3>میان‌برهای مطالعهٔ آفلاین</h3>` +
+        `<div class="help-grid">` +
+        `<div><span>جستجو در متن کتاب</span><kbd>/</kbd></div>` +
+        `<div><span>باز/بستن فهرست و نشانک‌ها</span><kbd>T</kbd></div>` +
+        `<div><span>حالت تمرکز</span><kbd>F</kbd></div>` +
+        `<div><span>صفحهٔ قبل / بعد</span><span><kbd>[</kbd> <kbd>]</kbd></span></div>` +
+        `<div><span>نمایش این راهنما</span><kbd>?</kbd></div>` +
+        `<div><span>بستن پنجره‌ها</span><kbd>Esc</kbd></div>` +
+        `</div>` +
+        `<div style="margin-top:14px;text-align:end"><button type="button" class="bar-btn is-active" id="help-close">متوجه شدم</button></div>` +
+        `</div></div>` +
         `<div class="drawer-backdrop no-print" id="drawer-backdrop"></div>` +
         `<aside class="toc-drawer no-print" id="toc-drawer" aria-label="فهرست و نشانک‌ها">` +
         `<div class="toc-drawer__head">` +
@@ -2604,12 +3081,13 @@ async function renderHtmlDocument(
         `</div>` +
         `<div class="toast-msg no-print" id="toast-msg" role="status" aria-live="polite"></div>`;
 
-    const metaPayload: HtmlMetaPayload = {
+    const metaPayload: HtmlMetaPayload & { readingMinutes?: number } = {
         bookKey: doc.filename || doc.title,
         title: doc.title,
         author: doc.author,
         totalPages: doc.pages.length,
-        hasBilingual: doc.hasBilingual
+        hasBilingual: doc.hasBilingual,
+        readingMinutes: doc.readingMinutes
     };
     const safeMetaJson = JSON.stringify(metaPayload).replace(/</g, '\\u003c');
 
@@ -2624,7 +3102,7 @@ async function renderHtmlDocument(
         `<!doctype html><html lang="fa" dir="rtl" data-theme="light" data-bilingual="both" data-align="justify" data-orig-font="sans"><head><meta charset="utf-8">` +
         `<meta name="viewport" content="width=device-width, initial-scale=1">` +
         `<title>${escapeHtml(doc.title)}</title><style>${fonts}\n${HTML_STYLES}</style></head>` +
-        `<body>${banner}${readerBar}${coverHtml(doc)}${tocHtml}${pageParts.join('')}` +
+        `<body>${banner}${readerBar}${coverHtml(doc)}${tocHtml}${pageParts.join('')}${studyAppendixHtml(options.studyRecord)}` +
         `<script id="book-meta" type="application/json">${safeMetaJson}</script>` +
         `<script>${HTML_READER_SCRIPT}</script>${printScript}</body></html>`
     );
@@ -3323,6 +3801,7 @@ export async function buildExport(
     const doc = parseDocument(content, String(filename), display);
     const base = asciiNamePart(doc.title);
     const name = fileNamePart(doc.title);
+    const studyRecord = await getBookStudyState(String(filename)).catch(() => null);
 
     if (format === 'md') {
         return {
@@ -3334,7 +3813,7 @@ export async function buildExport(
     }
 
     if (format === 'html') {
-        const html = await renderHtmlDocument(doc);
+        const html = await renderHtmlDocument(doc, { studyRecord });
         return {
             contentType: 'text/html; charset=utf-8',
             asciiName: `${base}.html`,
@@ -3353,7 +3832,7 @@ export async function buildExport(
         };
     }
 
-    const html = await renderHtmlDocument(doc);
+    const html = await renderHtmlDocument(doc, { studyRecord });
     const pdf = await printToPdf(html);
     if (pdf) {
         return {
@@ -3364,7 +3843,7 @@ export async function buildExport(
         };
     }
 
-    const fallback = await renderHtmlDocument(doc, { autoPrint: true });
+    const fallback = await renderHtmlDocument(doc, { autoPrint: true, studyRecord });
     return {
         contentType: 'text/html; charset=utf-8',
         asciiName: `${base}.html`,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import type { AddBookResult, BookContentPayload, BookMetadata, BookSummary } from '../types';
 
 export interface LibraryState {
@@ -62,15 +62,27 @@ export function useLibrary(): LibraryState {
             contentCache.current.set(book.filename, cached);
             return cached;
         }
-        const payload = await api.content(book.filename);
-        contentCache.current.set(book.filename, payload);
-        while (contentCache.current.size > MAX_CACHED_BOOKS) {
-            const oldest = contentCache.current.keys().next().value;
-            if (!oldest) break;
-            contentCache.current.delete(oldest);
+        try {
+            const payload = await api.content(book.filename);
+            if (payload.movedFrom && payload.movedFrom !== payload.filename) {
+                contentCache.current.delete(payload.movedFrom);
+                void load(false);
+            }
+            contentCache.current.set(payload.filename, payload);
+            while (contentCache.current.size > MAX_CACHED_BOOKS) {
+                const oldest = contentCache.current.keys().next().value;
+                if (!oldest) break;
+                contentCache.current.delete(oldest);
+            }
+            return payload;
+        } catch (err) {
+            contentCache.current.delete(book.filename);
+            if (err instanceof ApiError && err.status === 404) {
+                void load(false);
+            }
+            throw err;
         }
-        return payload;
-    }, []);
+    }, [load]);
 
     const invalidateContent = useCallback((filename?: string) => {
         if (filename) contentCache.current.delete(filename);

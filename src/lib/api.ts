@@ -1,12 +1,20 @@
 import type {
     AddBookResult,
+    AudioBookmark,
+    AudioProgress,
+    AudiobookSummary,
+    AudiobooksPayload,
     BatchMetadataChanges,
     BatchMetadataResult,
     BatchReplaceOptions,
     BatchReplaceResult,
     BilingualDisplayMode,
+    BookBookmark,
     BookContentPayload,
+    BookHighlight,
     BookMetadata,
+    BookPosition,
+    BookStudyRecord,
     BrowseFolderResult,
     ChatAnswerMode,
     ChatBootstrapPayload,
@@ -34,6 +42,7 @@ import type {
     RelocateResult,
     SearchOptions,
     SearchStreamEvent,
+    ServerUserPreferences,
     Snapshot,
     SwitchLibraryResult,
     TranslateConfigPayload,
@@ -46,6 +55,16 @@ import type {
     TranslationPreviewResult,
     TranslationUsage
 } from '../types';
+
+export class ApiError extends Error {
+    status: number;
+
+    constructor(message: string, status: number) {
+        super(message);
+        this.name = 'ApiError';
+        this.status = status;
+    }
+}
 
 async function request<T>(
     url: string,
@@ -73,7 +92,7 @@ async function request<T>(
             payload && typeof payload === 'object' && 'error' in payload
                 ? String((payload as { error: unknown }).error)
                 : 'درخواست به سرور انجام نشد.';
-        throw new Error(message);
+        throw new ApiError(message, response.status);
     }
     return payload as T;
 }
@@ -181,7 +200,11 @@ export const api = {
             panelStyle: { cornerRadius?: number };
             panels?: Partial<Record<PanelId, { open: boolean; minimized: boolean }>>;
             media?: MediaSettings;
+            preferences?: ServerUserPreferences;
         }>('/api/settings'),
+
+    savePreferences: (preferences: ServerUserPreferences) =>
+        post<{ success: boolean }>('/api/settings', { preferences }),
 
     savePanelLayout: (panel: PanelId, layout: PanelLayout) =>
         post<{ success: boolean }>('/api/settings', { panel, layout }),
@@ -440,5 +463,140 @@ export const api = {
         force?: boolean;
     }) => post<RagIndexStatus>('/api/rag/index', payload),
 
-    ragClear: () => request<RagIndexStatus>('/api/rag/index', { method: 'DELETE' })
+    ragClear: () => request<RagIndexStatus>('/api/rag/index', { method: 'DELETE' }),
+
+    audiobooks: () => request<AudiobooksPayload>('/api/audiobooks'),
+
+    audiobooksRescan: () => post<AudiobooksPayload>('/api/audiobooks/rescan', {}),
+
+    audiobookCreateFolder: (name: string, parent = '') =>
+        post<{ success: boolean; path: string }>('/api/audiobooks/folder', { name, parent }),
+
+    audiobookUpload: (
+        file: File,
+        options: {
+            folder?: string;
+            bookTitle?: string;
+            author?: string;
+            narrator?: string;
+            section?: string;
+            onProgress?: (percent: number) => void;
+        } = {}
+    ): Promise<{ success: boolean; relativePath: string; size: number }> =>
+        new Promise((resolve, reject) => {
+            const params = new URLSearchParams({ filename: file.name });
+            if (options.folder) params.set('folder', options.folder);
+            if (options.bookTitle) params.set('bookTitle', options.bookTitle);
+            if (options.author) params.set('author', options.author);
+            if (options.narrator) params.set('narrator', options.narrator);
+            if (options.section) params.set('section', options.section);
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', `/api/audiobooks/upload?${params.toString()}`);
+            xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+            xhr.upload.onprogress = (event) => {
+                if (event.lengthComputable && options.onProgress) {
+                    options.onProgress(Math.round((event.loaded / event.total) * 100));
+                }
+            };
+            xhr.onload = () => {
+                let payload: { success?: boolean; error?: string; relativePath?: string; size?: number } = {};
+                try {
+                    payload = JSON.parse(xhr.responseText || '{}');
+                } catch {
+                    // ignore
+                }
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    resolve({
+                        success: true,
+                        relativePath: payload.relativePath || file.name,
+                        size: payload.size || file.size
+                    });
+                } else {
+                    reject(new Error(payload.error || 'بارگذاری فایل صوتی انجام نشد.'));
+                }
+            };
+            xhr.onerror = () => reject(new Error('خطا در اتصال هنگام بارگذاری فایل صوتی.'));
+            xhr.onabort = () => reject(new Error('بارگذاری لغو شد.'));
+            xhr.send(file);
+        }),
+
+    audiobookSaveMeta: (
+        id: string,
+        patch: {
+            title?: string;
+            author?: string;
+            narrator?: string;
+            section?: string;
+            tags?: string[];
+            rating?: number;
+            finished?: boolean;
+            notes?: string;
+            linkedBook?: string;
+        }
+    ) => post<{ success: boolean; audiobook: AudiobookSummary }>('/api/audiobooks/meta', { id, ...patch }),
+
+    audiobookSaveProgress: (
+        id: string,
+        payload: { trackIndex?: number; currentTime?: number; playbackRate?: number; finished?: boolean }
+    ) => post<{ success: boolean; progress: AudioProgress }>('/api/audiobooks/progress', { id, ...payload }),
+
+    audiobookAddBookmark: (id: string, trackIndex: number, time: number, label: string) =>
+        post<{ success: boolean; bookmarks: AudioBookmark[] }>('/api/audiobooks/bookmarks', {
+            id,
+            trackIndex,
+            time,
+            label
+        }),
+
+    audiobookDeleteBookmark: (id: string, bookmarkId: string) =>
+        request<{ success: boolean; bookmarks: AudioBookmark[] }>(
+            `/api/audiobooks/bookmarks?id=${encodeURIComponent(id)}&bookmarkId=${encodeURIComponent(bookmarkId)}`,
+            { method: 'DELETE' }
+        ),
+
+    audiobookDelete: (id: string) => post<{ success: boolean }>('/api/audiobooks/delete', { id }),
+
+    studyStateAll: () => request<{ books: Record<string, BookStudyRecord> }>('/api/study-state'),
+
+    studyStateBook: (filename: string) =>
+        request<BookStudyRecord>(`/api/study-state/book?filename=${encodeURIComponent(filename)}`),
+
+    studySavePosition: (filename: string, position: { scrollTop: number; pageIndex: number; progress: number }) =>
+        post<{ success: boolean; position: BookPosition }>('/api/study-state/position', { filename, ...position }),
+
+    studyAddBookmark: (
+        filename: string,
+        payload: { label: string; pageIndex: number; pageLabel: string; scrollTop: number }
+    ) => post<{ success: boolean; bookmarks: BookBookmark[] }>('/api/study-state/bookmarks', { filename, ...payload }),
+
+    studyDeleteBookmark: (filename: string, id: string) =>
+        request<{ success: boolean; bookmarks: BookBookmark[] }>(
+            `/api/study-state/bookmarks?filename=${encodeURIComponent(filename)}&id=${encodeURIComponent(id)}`,
+            { method: 'DELETE' }
+        ),
+
+    studyAddHighlight: (
+        filename: string,
+        payload: { quote: string; note: string; color: string; pageIndex: number; pageLabel: string }
+    ) => post<{ success: boolean; highlight: BookHighlight }>('/api/study-state/highlights', { filename, ...payload }),
+
+    studyUpdateHighlight: (
+        filename: string,
+        id: string,
+        patch: { note?: string; color?: string }
+    ) =>
+        request<{ success: boolean; highlight: BookHighlight }>('/api/study-state/highlights', {
+            method: 'PATCH',
+            body: JSON.stringify({ filename, id, ...patch })
+        }),
+
+    studyDeleteHighlight: (filename: string, id: string) =>
+        request<{ success: boolean; highlights: BookHighlight[] }>(
+            `/api/study-state/highlights?filename=${encodeURIComponent(filename)}&id=${encodeURIComponent(id)}`,
+            { method: 'DELETE' }
+        ),
+
+    studyExportUrl: (filename?: string) =>
+        `/api/study-state/export${filename ? `?filename=${encodeURIComponent(filename)}` : ''}`
 };

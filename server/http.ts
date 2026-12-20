@@ -22,7 +22,19 @@ const MIME_TYPES: Record<string, string> = {
     '.ico': 'image/x-icon',
     '.woff': 'font/woff',
     '.woff2': 'font/woff2',
-    '.wasm': 'application/wasm'
+    '.wasm': 'application/wasm',
+    '.mp3': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.m4b': 'audio/mp4',
+    '.mp4': 'audio/mp4',
+    '.aac': 'audio/aac',
+    '.ogg': 'audio/ogg',
+    '.oga': 'audio/ogg',
+    '.opus': 'audio/opus',
+    '.wav': 'audio/wav',
+    '.flac': 'audio/flac',
+    '.webm': 'audio/webm',
+    '.wma': 'audio/x-ms-wma'
 };
 
 const COMPRESSIBLE = new Set(['.html', '.css', '.js', '.mjs', '.json', '.md', '.txt', '.svg', '.woff', '.woff2']);
@@ -44,6 +56,10 @@ interface CachedJson {
 
 const jsonResponseCache = new Map<string, CachedJson>();
 const MAX_JSON_CACHE_ENTRIES = 4;
+
+export function clearJsonResponseCache(): void {
+    jsonResponseCache.clear();
+}
 
 /**
  * Sends JSON with an ETag, a 304 fast path and gzip compression. Library and
@@ -193,7 +209,9 @@ function sendFile(
     extension: string
 ): void {
     const etag = `"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
-    if (req.headers['if-none-match'] === etag) {
+    const rangeHeader = req.headers.range;
+
+    if (!rangeHeader && req.headers['if-none-match'] === etag) {
         res.writeHead(304);
         res.end();
         return;
@@ -203,11 +221,56 @@ function sendFile(
     if (COMPRESSIBLE.has(extension)) contentType += '; charset=utf-8';
     if (extension === '.woff2') contentType = 'font/woff2';
 
-    const headers: Record<string, string | number> = {
+    const baseHeaders: Record<string, string | number> = {
         'Content-Type': contentType,
         ETag: etag,
+        'Accept-Ranges': 'bytes',
         'Cache-Control': extension === '.html' ? 'no-cache' : 'public, max-age=3600'
     };
+
+    if (rangeHeader && stat.size > 0) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+        if (!match) {
+            res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+            res.end();
+            return;
+        }
+        let start = match[1] ? Number(match[1]) : NaN;
+        let end = match[2] ? Number(match[2]) : NaN;
+        if (Number.isNaN(start) && !Number.isNaN(end)) {
+            start = Math.max(0, stat.size - end);
+            end = stat.size - 1;
+        } else if (!Number.isNaN(start) && Number.isNaN(end)) {
+            end = stat.size - 1;
+        }
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || end >= stat.size || start > end) {
+            res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+            res.end();
+            return;
+        }
+        const chunkSize = end - start + 1;
+        baseHeaders['Content-Range'] = `bytes ${start}-${end}/${stat.size}`;
+        baseHeaders['Content-Length'] = chunkSize;
+        res.writeHead(206, baseHeaders);
+        if (req.method === 'HEAD') {
+            res.end();
+            return;
+        }
+        const stream = fs.createReadStream(absPath, { start, end });
+        stream.on('error', () => {
+            if (!res.headersSent) res.writeHead(500);
+            res.end();
+        });
+        stream.pipe(res);
+        return;
+    }
+
+    if (req.method === 'HEAD') {
+        baseHeaders['Content-Length'] = stat.size;
+        res.writeHead(200, baseHeaders);
+        res.end();
+        return;
+    }
 
     const stream = fs.createReadStream(absPath);
     stream.on('error', () => {
@@ -217,14 +280,32 @@ function sendFile(
 
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
     if (COMPRESSIBLE.has(extension) && stat.size > 1024 && /\bgzip\b/.test(acceptEncoding)) {
-        headers['Content-Encoding'] = 'gzip';
-        headers.Vary = 'Accept-Encoding';
-        res.writeHead(200, headers);
+        baseHeaders['Content-Encoding'] = 'gzip';
+        baseHeaders.Vary = 'Accept-Encoding';
+        res.writeHead(200, baseHeaders);
         stream.pipe(zlib.createGzip({ level: zlib.constants.Z_BEST_SPEED })).pipe(res);
     } else {
-        headers['Content-Length'] = stat.size;
-        res.writeHead(200, headers);
+        baseHeaders['Content-Length'] = stat.size;
+        res.writeHead(200, baseHeaders);
         stream.pipe(res);
+    }
+}
+
+export async function serveAbsoluteFile(
+    req: IncomingMessage,
+    res: ServerResponse,
+    absPath: string,
+    notFoundMessage = 'فایل پیدا نشد.'
+): Promise<void> {
+    try {
+        const stat = await fs.promises.stat(absPath);
+        if (!stat.isFile()) {
+            sendJson(res, 404, { error: notFoundMessage });
+            return;
+        }
+        sendFile(req, res, absPath, stat, path.extname(absPath).toLowerCase());
+    } catch {
+        sendJson(res, 404, { error: notFoundMessage });
     }
 }
 
@@ -238,13 +319,19 @@ export function serveLibraryFile(
         sendJson(res, 404, { error: 'فایل مشخص نشده است.' });
         return;
     }
-    const decoded = decodeURIComponent(relative);
+    let decoded: string;
+    try {
+        decoded = decodeURIComponent(relative).replace(/\\/g, '/');
+    } catch {
+        sendJson(res, 400, { error: 'مسیر فایل معتبر نیست.' });
+        return;
+    }
     const segments = decoded.split('/');
     if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
         sendJson(res, 400, { error: 'مسیر فایل معتبر نیست.' });
         return;
     }
-    const libraryDir = getLibraryDir();
+    const libraryDir = path.resolve(getLibraryDir());
     const absPath = path.resolve(libraryDir, ...segments);
     if (!absPath.startsWith(libraryDir + path.sep)) {
         sendJson(res, 403, { error: 'دسترسی به این مسیر مجاز نیست.' });

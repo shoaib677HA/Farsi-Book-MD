@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getLibraryDir, STORAGE_DIR } from './config.js';
@@ -7,6 +8,7 @@ import {
     normalizeBookMetadata,
     readFrontmatterOnly
 } from './library.js';
+import { clearJsonResponseCache } from './http.js';
 import { mapLimit } from './concurrency.js';
 
 /**
@@ -73,11 +75,12 @@ async function loadCache(): Promise<void> {
         try {
             const raw = await fs.promises.readFile(INDEX_FILE, 'utf8');
             const parsed = JSON.parse(raw) as Partial<IndexFileShape>;
-            const libraryDir = getLibraryDir();
+            const libraryDir = path.resolve(getLibraryDir());
             if (
                 parsed &&
                 parsed.version === INDEX_VERSION &&
-                parsed.libraryDir === libraryDir &&
+                typeof parsed.libraryDir === 'string' &&
+                path.resolve(parsed.libraryDir) === libraryDir &&
                 parsed.books &&
                 typeof parsed.books === 'object'
             ) {
@@ -184,16 +187,21 @@ async function scan(): Promise<LibrarySnapshot> {
     const present = books.filter((book): book is BookSummary => book !== null);
     const folders = await listLibraryFolders().catch(() => []);
 
-    // The validator changes whenever a book is added, removed, resized or
-    // touched, so the browser can revalidate the listing with a cheap 304.
-    let totalSize = 0;
-    let newest = 0;
-    for (const book of present) {
-        totalSize += book.size;
-        const stamp = Date.parse(book.modifiedAt) || 0;
-        if (stamp > newest) newest = stamp;
+    // Hash the library root, folder list and every book's path, size and mtime
+    // so moving or renaming a file or subfolder always produces a new ETag even
+    // when count, total bytes and max modification time stay identical.
+    const digest = crypto.createHash('sha1');
+    digest.update(`v${INDEX_VERSION}\0${path.resolve(libraryDir)}\0`);
+    const sortedFolders = [...folders].sort();
+    for (const folder of sortedFolders) {
+        digest.update(`d:${folder}\0`);
     }
-    const etag = `W/"lib-${INDEX_VERSION}-${present.length}-${totalSize}-${newest}"`;
+    const sortedBooks = [...present].sort((a, b) => (a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0));
+    for (const book of sortedBooks) {
+        const entry = entries.get(book.filename);
+        digest.update(`f:${book.filename}\t${book.size}\t${entry?.mtimeMs ?? 0}\0`);
+    }
+    const etag = `W/"lib-${INDEX_VERSION}-${present.length}-${digest.digest('base64url').slice(0, 16)}"`;
 
     const snapshot: LibrarySnapshot = {
         books: present,
@@ -227,13 +235,48 @@ export function peekLibrarySnapshot(): LibrarySnapshot | null {
     return latest;
 }
 
+function normalizePathKey(value: string): string {
+    return value.replace(/\\/g, '/').normalize('NFC').toLowerCase();
+}
+
+/**
+ * Resolves a stale book path when a user reorganized files across subfolders
+ * inside `data/`. Prefers an exact Unicode-normalized/case-insensitive relative
+ * path match, then falls back to a basename match only when it is unambiguous.
+ */
+export async function findMovedBookPath(requestedFilename: string): Promise<string | null> {
+    const normalized = String(requestedFilename || '').replace(/\\/g, '/').trim();
+    if (!normalized || path.posix.isAbsolute(normalized) || path.win32.isAbsolute(normalized)) return null;
+    const segments = normalized.split('/');
+    if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
+    if (path.extname(normalized).toLowerCase() !== '.md') return null;
+
+    const snapshot = await getLibrarySnapshot();
+    const targetRel = normalizePathKey(normalized);
+
+    const exactMatches = snapshot.books.filter((book) => normalizePathKey(book.filename) === targetRel);
+    if (exactMatches.length === 1) return exactMatches[0].filename;
+
+    const targetBase = normalizePathKey(path.posix.basename(normalized));
+    if (!targetBase) return null;
+    const baseMatches = snapshot.books.filter(
+        (book) => normalizePathKey(path.posix.basename(book.filename)) === targetBase
+    );
+    if (baseMatches.length === 1) return baseMatches[0].filename;
+
+    return null;
+}
+
 export function invalidateCachedBook(filename: string): void {
+    latest = null;
+    clearJsonResponseCache();
     if (!cache) return;
     if (cache.delete(filename)) dirty = true;
 }
 
 export function invalidateAllCachedBooks(): void {
     latest = null;
+    clearJsonResponseCache();
     if (!cache) return;
     cache.clear();
     dirty = true;

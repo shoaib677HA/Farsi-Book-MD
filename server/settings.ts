@@ -14,11 +14,21 @@ export interface MediaSettings {
     embedExternalImages: boolean;
 }
 
+export interface UserPreferences {
+    theme?: string;
+    font?: string;
+    zoom?: number;
+    cornerRadius?: number;
+    readerFontSize?: number;
+    bilingual?: Record<string, unknown>;
+}
+
 export interface AppSettings {
     panelLayouts: Partial<Record<PanelId, PanelLayout>>;
     panelStyle: { cornerRadius?: number };
     panels?: Partial<Record<PanelId, { open: boolean; minimized: boolean }>>;
     media?: MediaSettings;
+    preferences?: UserPreferences;
 }
 
 let writeQueue: Promise<void> = Promise.resolve();
@@ -29,11 +39,15 @@ export async function readAppSettings(): Promise<AppSettings> {
         const contents = await fs.promises.readFile(SETTINGS_FILE, 'utf8');
         const settings = JSON.parse(contents);
         if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-            return { panelLayouts: {}, panelStyle: {}, media: defaultMedia };
+            return { panelLayouts: {}, panelStyle: {}, media: defaultMedia, preferences: {} };
         }
         const rawMedia =
             settings.media && typeof settings.media === 'object' && !Array.isArray(settings.media)
                 ? (settings.media as Record<string, unknown>)
+                : {};
+        const rawPrefs =
+            settings.preferences && typeof settings.preferences === 'object' && !Array.isArray(settings.preferences)
+                ? (settings.preferences as UserPreferences)
                 : {};
         return {
             panelLayouts:
@@ -48,10 +62,11 @@ export async function readAppSettings(): Promise<AppSettings> {
                 settings.panels && typeof settings.panels === 'object' ? settings.panels : {},
             media: {
                 embedExternalImages: rawMedia.embedExternalImages !== false
-            }
+            },
+            preferences: rawPrefs
         };
     } catch {
-        return { panelLayouts: {}, panelStyle: {}, media: defaultMedia };
+        return { panelLayouts: {}, panelStyle: {}, media: defaultMedia, preferences: {} };
     }
 }
 

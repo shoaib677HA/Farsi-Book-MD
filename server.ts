@@ -5,12 +5,14 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import {
     APP_ROOT,
+    AUDIO_COVERS_DIR,
     BACKUP_DIR,
     BACKUP_INDEX_FILE,
     DIST_DIR,
     PANEL_IDS,
     PORT,
     STORAGE_DIR,
+    getAudioDir,
     getLibraryDir,
     type PanelId
 } from './server/config.js';
@@ -26,6 +28,7 @@ import {
     serializeBookFrontmatter
 } from './server/library.js';
 import {
+    findMovedBookPath,
     getLibrarySnapshot,
     invalidateCachedBook
 } from './server/library-index.js';
@@ -41,6 +44,7 @@ import {
     readJsonBody,
     sendJson,
     sendJsonCached,
+    serveAbsoluteFile,
     serveLibraryFile,
     serveStatic
 } from './server/http.js';
@@ -106,28 +110,76 @@ import {
 } from './server/chat.js';
 import { clearRagIndex, getRagStatus, startRagIndexing } from './server/rag.js';
 import { embedImagesInMarkdown, embedLibraryBookImages } from './server/embed-images.js';
+import {
+    addAudiobookBookmark,
+    createAudioFolder,
+    deleteAudiobook,
+    getAudiobooksSnapshot,
+    removeAudiobookBookmark,
+    resolveSafeAudioPath,
+    resolveSafeCoverPath,
+    saveAudiobookProgress,
+    saveUploadedAudioStream,
+    updateAudiobookMetadata
+} from './server/audiobooks.js';
+import {
+    addBookBookmark,
+    addBookHighlight,
+    deleteBookBookmark,
+    deleteBookHighlight,
+    exportStudyNotesMarkdown,
+    getAllStudyState,
+    getBookStudyState,
+    saveBookPosition,
+    updateBookHighlight
+} from './server/study-state.js';
 
 async function readBookContent(filename: unknown): Promise<{
     filename: string;
+    movedFrom?: string;
     content: string;
     revision: string;
     frontmatter: Record<string, unknown>;
 } | null> {
-    const filePath = resolveBookPath(filename);
-    if (!filePath) return null;
-    try {
-        const stat = await fs.promises.stat(filePath);
-        if (!stat.isFile()) return null;
-        const content = await fs.promises.readFile(filePath, 'utf8');
-        return {
-            filename: String(filename),
-            content,
-            revision: `${stat.size}-${Math.floor(stat.mtimeMs)}`,
-            frontmatter: normalizeBookMetadata(parseFrontmatter(content), String(filename))
-        };
-    } catch {
-        return null;
-    }
+    const requested = typeof filename === 'string' ? filename.replace(/\\/g, '/') : '';
+    if (!requested) return null;
+
+    const readFrom = async (
+        canonicalName: string,
+        movedFrom?: string
+    ): Promise<{
+        filename: string;
+        movedFrom?: string;
+        content: string;
+        revision: string;
+        frontmatter: Record<string, unknown>;
+    } | null> => {
+        const filePath = resolveBookPath(canonicalName);
+        if (!filePath) return null;
+        try {
+            const stat = await fs.promises.stat(filePath);
+            if (!stat.isFile()) return null;
+            const content = await fs.promises.readFile(filePath, 'utf8');
+            return {
+                filename: canonicalName,
+                ...(movedFrom && movedFrom !== canonicalName ? { movedFrom } : {}),
+                content,
+                revision: `${stat.size}-${Math.floor(stat.mtimeMs)}`,
+                frontmatter: normalizeBookMetadata(parseFrontmatter(content), canonicalName)
+            };
+        } catch {
+            return null;
+        }
+    };
+
+    const direct = await readFrom(requested);
+    if (direct) return direct;
+
+    // If the file was moved across subfolders inside data/ after the library
+    // list was loaded, locate it cleanly when the move target is unambiguous.
+    const movedPath = await findMovedBookPath(requested);
+    if (!movedPath) return null;
+    return readFrom(movedPath, requested);
 }
 
 async function handleSettings(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -165,6 +217,37 @@ async function handleSettings(req: IncomingMessage, res: ServerResponse): Promis
                 ...draft.media,
                 embedExternalImages: incoming.embedExternalImages as boolean
             };
+        });
+        sendJson(res, 200, { success: true, settings });
+        return;
+    }
+
+    if (data.preferences && typeof data.preferences === 'object' && !Array.isArray(data.preferences)) {
+        const incoming = data.preferences as Record<string, unknown>;
+        const settings = await updateSettings((draft) => {
+            const next = { ...(draft.preferences || {}) };
+            if (typeof incoming.theme === 'string' && ['dark', 'light', 'sepia', 'glass'].includes(incoming.theme)) {
+                next.theme = incoming.theme;
+            }
+            if (typeof incoming.font === 'string' && incoming.font.trim()) {
+                next.font = incoming.font.trim().slice(0, 64);
+            }
+            if (incoming.zoom !== undefined) {
+                const zoom = Number(incoming.zoom);
+                if (Number.isFinite(zoom)) next.zoom = Math.min(140, Math.max(80, Math.round(zoom)));
+            }
+            if (incoming.cornerRadius !== undefined) {
+                const radius = Number(incoming.cornerRadius);
+                if (Number.isFinite(radius)) next.cornerRadius = Math.min(36, Math.max(0, Math.round(radius)));
+            }
+            if (incoming.readerFontSize !== undefined) {
+                const rSize = Number(incoming.readerFontSize);
+                if (Number.isFinite(rSize)) next.readerFontSize = Math.min(200, Math.max(70, Math.round(rSize)));
+            }
+            if (incoming.bilingual && typeof incoming.bilingual === 'object' && !Array.isArray(incoming.bilingual)) {
+                next.bilingual = incoming.bilingual as Record<string, unknown>;
+            }
+            draft.preferences = next;
         });
         sendJson(res, 200, { success: true, settings });
         return;
@@ -1108,6 +1191,229 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         return true;
     }
 
+    if (route === '/api/audiobooks' && req.method === 'GET') {
+        sendJson(res, 200, await getAudiobooksSnapshot(false));
+        return true;
+    }
+
+    if (route === '/api/audiobooks/rescan' && req.method === 'POST') {
+        sendJson(res, 200, await getAudiobooksSnapshot(true));
+        return true;
+    }
+
+    if (route === '/api/audiobooks/folder' && req.method === 'POST') {
+        const data = await readJsonBody<{ parent?: string; name?: string }>(req, 16 * 1024);
+        const created = await createAudioFolder(String(data.name || ''), String(data.parent || ''));
+        sendJson(res, 201, { success: true, path: created });
+        return true;
+    }
+
+    if (route === '/api/audiobooks/upload' && req.method === 'POST') {
+        const filename = url.searchParams.get('filename') || '';
+        const folder = url.searchParams.get('folder') || '';
+        const bookTitle = url.searchParams.get('bookTitle') || '';
+        const author = url.searchParams.get('author') || '';
+        const narrator = url.searchParams.get('narrator') || '';
+        const section = url.searchParams.get('section') || '';
+        const uploaded = await saveUploadedAudioStream(req, {
+            folder,
+            filename,
+            bookTitle,
+            author,
+            narrator,
+            section
+        });
+        sendJson(res, 201, { success: true, ...uploaded });
+        return true;
+    }
+
+    if (route === '/api/audiobooks/meta' && req.method === 'POST') {
+        const data = await readJsonBody<{
+            id?: string;
+            title?: string;
+            author?: string;
+            narrator?: string;
+            section?: string;
+            tags?: string[];
+            rating?: number;
+            finished?: boolean;
+            notes?: string;
+            linkedBook?: string;
+        }>(req, 128 * 1024);
+        const audiobook = await updateAudiobookMetadata(String(data.id || ''), data);
+        sendJson(res, 200, { success: true, audiobook });
+        return true;
+    }
+
+    if (route === '/api/audiobooks/progress' && req.method === 'POST') {
+        const data = await readJsonBody<{
+            id?: string;
+            trackIndex?: number;
+            currentTime?: number;
+            playbackRate?: number;
+            finished?: boolean;
+        }>(req, 32 * 1024);
+        const progress = await saveAudiobookProgress(String(data.id || ''), data);
+        sendJson(res, 200, { success: true, progress });
+        return true;
+    }
+
+    if (route === '/api/audiobooks/bookmarks') {
+        if (req.method === 'POST') {
+            const data = await readJsonBody<{
+                id?: string;
+                trackIndex?: number;
+                time?: number;
+                label?: string;
+            }>(req, 32 * 1024);
+            const bookmarks = await addAudiobookBookmark(String(data.id || ''), {
+                trackIndex: Number(data.trackIndex) || 0,
+                time: Number(data.time) || 0,
+                label: data.label
+            });
+            sendJson(res, 201, { success: true, bookmarks });
+            return true;
+        }
+        if (req.method === 'DELETE') {
+            const id = url.searchParams.get('id') || '';
+            const bookmarkId = url.searchParams.get('bookmarkId') || '';
+            const bookmarks = await removeAudiobookBookmark(id, bookmarkId);
+            sendJson(res, 200, { success: true, bookmarks });
+            return true;
+        }
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return true;
+    }
+
+    if (route === '/api/audiobooks/delete' && req.method === 'POST') {
+        const data = await readJsonBody<{ id?: string }>(req, 16 * 1024);
+        await deleteAudiobook(String(data.id || ''));
+        sendJson(res, 200, { success: true });
+        return true;
+    }
+
+    if (route === '/api/study-state' && req.method === 'GET') {
+        sendJson(res, 200, await getAllStudyState());
+        return true;
+    }
+
+    if (route === '/api/study-state/book' && req.method === 'GET') {
+        const filename = url.searchParams.get('filename') || '';
+        sendJson(res, 200, await getBookStudyState(filename));
+        return true;
+    }
+
+    if (route === '/api/study-state/position' && req.method === 'POST') {
+        const data = await readJsonBody<{
+            filename?: string;
+            scrollTop?: number;
+            pageIndex?: number;
+            progress?: number;
+        }>(req, 16 * 1024);
+        const position = await saveBookPosition(data.filename, data);
+        sendJson(res, 200, { success: true, position });
+        return true;
+    }
+
+    if (route === '/api/study-state/bookmarks') {
+        if (req.method === 'POST') {
+            const data = await readJsonBody<{
+                filename?: string;
+                label?: string;
+                pageIndex?: number;
+                pageLabel?: string;
+                scrollTop?: number;
+            }>(req, 32 * 1024);
+            const bookmarks = await addBookBookmark(data.filename, data);
+            sendJson(res, 201, { success: true, bookmarks });
+            return true;
+        }
+        if (req.method === 'DELETE') {
+            const filename = url.searchParams.get('filename') || '';
+            const id = url.searchParams.get('id') || '';
+            const bookmarks = await deleteBookBookmark(filename, id);
+            sendJson(res, 200, { success: true, bookmarks });
+            return true;
+        }
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return true;
+    }
+
+    if (route === '/api/study-state/highlights') {
+        if (req.method === 'POST') {
+            const data = await readJsonBody<{
+                filename?: string;
+                quote?: string;
+                note?: string;
+                color?: string;
+                pageIndex?: number;
+                pageLabel?: string;
+            }>(req, 64 * 1024);
+            const highlight = await addBookHighlight(data.filename, data);
+            sendJson(res, 201, { success: true, highlight });
+            return true;
+        }
+        if (req.method === 'PATCH') {
+            const data = await readJsonBody<{
+                filename?: string;
+                id?: string;
+                note?: string;
+                color?: string;
+            }>(req, 64 * 1024);
+            const highlight = await updateBookHighlight(data.filename, data.id, data);
+            sendJson(res, 200, { success: true, highlight });
+            return true;
+        }
+        if (req.method === 'DELETE') {
+            const filename = url.searchParams.get('filename') || '';
+            const id = url.searchParams.get('id') || '';
+            const highlights = await deleteBookHighlight(filename, id);
+            sendJson(res, 200, { success: true, highlights });
+            return true;
+        }
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return true;
+    }
+
+    if (route === '/api/study-state/export' && req.method === 'GET') {
+        const filename = url.searchParams.get('filename');
+        const exported = await exportStudyNotesMarkdown(filename);
+        const buf = Buffer.from(exported.markdown, 'utf8');
+        res.writeHead(200, {
+            'Content-Type': 'text/markdown; charset=utf-8',
+            'Content-Disposition':
+                `attachment; filename="${exported.asciiName}"; ` +
+                `filename*=UTF-8''${encodeURIComponent(exported.fileName)}`,
+            'Content-Length': buf.length,
+            'Cache-Control': 'no-store'
+        });
+        res.end(buf);
+        return true;
+    }
+
+    if (route === '/api/audiobooks/stream' && (req.method === 'GET' || req.method === 'HEAD')) {
+        const source = url.searchParams.get('source');
+        const file = url.searchParams.get('file');
+        const absPath = resolveSafeAudioPath(source, file);
+        if (!absPath) {
+            sendJson(res, 400, { error: 'مسیر فایل صوتی معتبر نیست.' });
+            return true;
+        }
+        await serveAbsoluteFile(req, res, absPath, 'فایل صوتی پیدا نشد.');
+        return true;
+    }
+
+    if (route.startsWith('/api/audiobooks/cover/') && (req.method === 'GET' || req.method === 'HEAD')) {
+        const coverFile = decodeURIComponent(route.slice('/api/audiobooks/cover/'.length));
+        const absPath = resolveSafeCoverPath(coverFile);
+        if (!absPath) {
+            sendJson(res, 404, { error: 'تصویر جلد پیدا نشد.' });
+            return true;
+        }
+        await serveAbsoluteFile(req, res, absPath, 'تصویر جلد پیدا نشد.');
+        return true;
+    }
+
     if (route.startsWith('/api/')) {
         sendJson(res, 404, { error: 'مسیر API پیدا نشد.' });
         return true;
@@ -1163,7 +1469,7 @@ export const server = http.createServer(async (req, res) => {
     }
 });
 
-for (const folder of [getLibraryDir(), STORAGE_DIR, BACKUP_DIR]) {
+for (const folder of [getLibraryDir(), getAudioDir(), AUDIO_COVERS_DIR, STORAGE_DIR, BACKUP_DIR]) {
     try {
         fs.mkdirSync(folder, { recursive: true });
     } catch {

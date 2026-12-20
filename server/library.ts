@@ -311,13 +311,20 @@ export async function ensureLibraryDir(directory = getLibraryDir()): Promise<voi
 }
 
 export async function listMarkdownFiles(directory = getLibraryDir(), relativeDirectory = ''): Promise<string[]> {
-    const libraryDir = getLibraryDir();
-    if (directory === libraryDir) await ensureLibraryDir(directory);
-    const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    const libraryDir = path.resolve(getLibraryDir());
+    const currentDir = path.resolve(directory);
+    if (currentDir === libraryDir) await ensureLibraryDir(currentDir);
+    let entries: fs.Dirent[];
+    try {
+        entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
+    } catch {
+        return [];
+    }
     const nested = await Promise.all(
         entries.map(async (entry) => {
+            if (entry.name.startsWith('.')) return [];
             const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
-            const fullPath = path.join(directory, entry.name);
+            const fullPath = path.join(currentDir, entry.name);
             if (entry.isDirectory()) return listMarkdownFiles(fullPath, relativePath);
             return entry.isFile() && entry.name.toLowerCase().endsWith('.md') ? [relativePath] : [];
         })
@@ -329,15 +336,21 @@ export async function listLibraryFolders(
     directory = getLibraryDir(),
     relativeDirectory = ''
 ): Promise<string[]> {
-    const libraryDir = getLibraryDir();
-    if (directory === libraryDir) await ensureLibraryDir(directory);
-    const entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    const libraryDir = path.resolve(getLibraryDir());
+    const currentDir = path.resolve(directory);
+    if (currentDir === libraryDir) await ensureLibraryDir(currentDir);
+    let entries: fs.Dirent[];
+    try {
+        entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
+    } catch {
+        return [];
+    }
     const folders: string[] = [];
     for (const entry of entries) {
         if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
         const relativePath = relativeDirectory ? `${relativeDirectory}/${entry.name}` : entry.name;
         folders.push(relativePath);
-        folders.push(...(await listLibraryFolders(path.join(directory, entry.name), relativePath)));
+        folders.push(...(await listLibraryFolders(path.join(currentDir, entry.name), relativePath)));
     }
     return folders;
 }
@@ -349,7 +362,7 @@ export function resolveBookPath(filename: unknown): string | null {
     const segments = normalized.split('/');
     if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
     if (path.extname(normalized).toLowerCase() !== '.md') return null;
-    const libraryDir = getLibraryDir();
+    const libraryDir = path.resolve(getLibraryDir());
     const filePath = path.resolve(libraryDir, ...segments);
     if (!filePath.startsWith(libraryDir + path.sep)) return null;
     return filePath;

@@ -82,11 +82,27 @@ let currentConfigured = savedLocation.configured;
 export let LIBRARY_DIR = currentLibraryDir;
 export const STORAGE_DIR = savedLocation.root ? path.join(savedLocation.root, 'storage') : defaultStorageDir;
 export const BACKUP_DIR = savedLocation.root ? path.join(savedLocation.root, 'backups') : defaultBackupDir;
+export const DEFAULT_AUDIO_DIR = process.env.AUDIO_DIR
+    ? path.resolve(process.env.AUDIO_DIR)
+    : path.join(DATA_ROOT, 'audiobooks');
+let currentAudioDir = DEFAULT_AUDIO_DIR;
+export const AUDIO_COVERS_DIR = path.join(STORAGE_DIR, 'audio-covers');
+export const AUDIO_INDEX_FILE = path.join(STORAGE_DIR, 'audiobooks.json');
 export const SETTINGS_FILE = path.join(STORAGE_DIR, 'settings.json');
 export const BACKUP_INDEX_FILE = path.join(BACKUP_DIR, 'index.json');
 
 export function getLibraryDir(): string {
     return currentLibraryDir;
+}
+
+export function getAudioDir(): string {
+    return currentAudioDir;
+}
+
+export function setRuntimeAudioDir(nextDir: string): string {
+    const resolved = path.resolve(nextDir);
+    currentAudioDir = resolved;
+    return resolved;
 }
 
 export function setRuntimeLibraryDir(nextDir: string): string {

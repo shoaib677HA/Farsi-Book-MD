@@ -78,3 +78,31 @@ export function basename(filename: string): string {
     const index = filename.lastIndexOf('/');
     return index < 0 ? filename : filename.slice(index + 1);
 }
+
+export function formatClockTime(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+    const total = Math.floor(seconds);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function faDuration(seconds: number): string {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '۰ ثانیه';
+    const total = Math.floor(seconds);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    if (hrs > 0) {
+        return mins > 0
+            ? `${faNumber(hrs)} ساعت و ${faNumber(mins)} دقیقه`
+            : `${faNumber(hrs)} ساعت`;
+    }
+    if (mins > 0) {
+        return `${faNumber(mins)} دقیقه`;
+    }
+    return `${faNumber(secs)} ثانیه`;
+}
+

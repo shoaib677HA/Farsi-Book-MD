@@ -29,6 +29,7 @@ export interface LibraryPayload {
 
 export interface BookContentPayload {
     filename: string;
+    movedFrom?: string;
     content: string;
     revision: string;
     frontmatter: BookMetadata;
@@ -667,5 +668,123 @@ export interface AddBookResult {
     filename: string;
     embeddedImages?: number;
     failedImages?: number;
+}
+
+export type AudioSourceRoot = 'audio' | 'library';
+
+export interface AudioTrack {
+    id: string;
+    source: AudioSourceRoot;
+    relativePath: string;
+    filename: string;
+    title: string;
+    trackNumber: number;
+    duration: number;
+    size: number;
+    bitrate: number;
+    codec: string;
+    format: string;
+    modifiedAt: string;
+    streamUrl: string;
+}
+
+export interface AudioBookmark {
+    id: string;
+    trackIndex: number;
+    time: number;
+    label: string;
+    createdAt: string;
+}
+
+export interface AudioProgress {
+    trackIndex: number;
+    currentTime: number;
+    playbackRate: number;
+    updatedAt: string;
+}
+
+export interface AudiobookSummary {
+    id: string;
+    source: AudioSourceRoot;
+    folder: string;
+    isMultiTrack: boolean;
+    title: string;
+    author: string;
+    narrator: string;
+    section: string;
+    tags: string[];
+    rating: number;
+    finished: boolean;
+    notes: string;
+    linkedBook: string;
+    coverUrl: string | null;
+    totalDuration: number;
+    totalSize: number;
+    trackCount: number;
+    formats: string[];
+    modifiedAt: string;
+    tracks: AudioTrack[];
+    progress: AudioProgress;
+    bookmarks: AudioBookmark[];
+}
+
+export interface AudiobooksPayload {
+    audioDir: string;
+    libraryDir: string;
+    folders: string[];
+    audiobooks: AudiobookSummary[];
+    stats: {
+        totalBooks: number;
+        totalTracks: number;
+        totalDuration: number;
+        totalSize: number;
+        finishedCount: number;
+    };
+}
+
+export type HighlightColor = 'amber' | 'emerald' | 'sky' | 'rose';
+
+export interface BookPosition {
+    scrollTop: number;
+    pageIndex: number;
+    progress: number;
+    updatedAt: string;
+}
+
+export interface BookBookmark {
+    id: string;
+    label: string;
+    pageIndex: number;
+    pageLabel: string;
+    scrollTop: number;
+    createdAt: string;
+}
+
+export interface BookHighlight {
+    id: string;
+    pageIndex: number;
+    pageLabel: string;
+    quote: string;
+    note: string;
+    color: HighlightColor;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface BookStudyRecord {
+    filename: string;
+    position: BookPosition | null;
+    bookmarks: BookBookmark[];
+    highlights: BookHighlight[];
+    updatedAt: string;
+}
+
+export interface ServerUserPreferences {
+    theme?: ThemeName;
+    font?: string;
+    zoom?: number;
+    cornerRadius?: number;
+    readerFontSize?: number;
+    bilingual?: BilingualSettings;
 }
 

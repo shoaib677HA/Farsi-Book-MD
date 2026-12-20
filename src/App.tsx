@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AddAudiobookDialog } from './components/audio/AddAudiobookDialog';
+import { AudioLibraryView } from './components/audio/AudioLibraryView';
+import { AudioMiniPlayer } from './components/audio/AudioMiniPlayer';
+import { AudioPlayerDrawer } from './components/audio/AudioPlayerDrawer';
+import { EditAudiobookDialog } from './components/audio/EditAudiobookDialog';
 import { AddBookDialog } from './components/dialogs/AddBookDialog';
 import { EditBookDialog } from './components/dialogs/EditBookDialog';
 import { LibraryOnboardingModal } from './components/dialogs/LibraryOnboardingModal';
@@ -7,6 +12,7 @@ import { Footer } from './components/layout/Footer';
 import { Hero } from './components/layout/Hero';
 import { TopBar } from './components/layout/TopBar';
 import { LibraryView } from './components/library/LibraryView';
+import { NotesLibraryView } from './components/notes/NotesLibraryView';
 import { AssistantPanel } from './components/panels/AssistantPanel';
 import { BackupsPanel } from './components/panels/BackupsPanel';
 import { BatchPanel } from './components/panels/BatchPanel';
@@ -18,15 +24,19 @@ import { SettingsPanel } from './components/panels/SettingsPanel';
 import { Reader } from './components/reader/Reader';
 import { ToastStack } from './components/ui/Toasts';
 import { Icon, type IconName } from './components/icons';
+import { useAudiobooks } from './hooks/useAudiobooks';
+import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useHotkeys } from './hooks/useHotkeys';
 import { useLibrary } from './hooks/useLibrary';
 import { usePanels } from './hooks/usePanels';
 import { useSettings } from './hooks/useSettings';
+import { useStudyState } from './hooks/useStudyState';
 import { useToasts } from './hooks/useToasts';
-import { api } from './lib/api';
+import { api, ApiError } from './lib/api';
 import { activeFilterCount, applyFilters, buildFacets, emptyFilters, matchesQuery } from './lib/filters';
 import { createEmptyOutcome, defaultSearchOptions, describeQuery, summarize } from './lib/search';
 import type {
+    AudiobookSummary,
     BookMetadata,
     BookSummary,
     DataLocationInfo,
@@ -65,19 +75,27 @@ interface ReaderState {
     revision: string;
     initialQuery?: string;
     initialTarget?: ReaderTarget;
+    initialHeadingIndex?: number;
 }
 
 export default function App() {
     const library = useLibrary();
+    const audioLib = useAudiobooks();
+    const study = useStudyState();
     const settings = useSettings();
     const panels = usePanels();
     const { toasts, notify, removeToast } = useToasts();
+    const audioPlayer = useAudioPlayer(audioLib.audiobooks, audioLib.updateBookLocal, notify);
 
+    const [workspace, setWorkspace] = useState<'books' | 'audio' | 'notes'>('books');
     const [filters, setFilters] = useState<LibraryFilters>(emptyFilters);
     const [selection, setSelection] = useState<Set<string>>(new Set());
     const [reader, setReader] = useState<ReaderState | null>(null);
     const [editing, setEditing] = useState<BookSummary | null>(null);
     const [addOpen, setAddOpen] = useState(false);
+    const [addAudioOpen, setAddAudioOpen] = useState(false);
+    const [editingAudio, setEditingAudio] = useState<AudiobookSummary | null>(null);
+    const [inspectedAudioId, setInspectedAudioId] = useState<string | null>(null);
     const [translating, setTranslating] = useState(false);
     const [searchOptions, setSearchOptions] = useState<SearchOptions>(defaultSearchOptions);
     const [searchOutcome, setSearchOutcome] = useState<SearchOutcome>(createEmptyOutcome);
@@ -273,28 +291,48 @@ export default function App() {
         async (
             book: BookSummary,
             initialQuery?: string,
-            initialTarget?: ReaderTarget
+            initialTarget?: ReaderTarget,
+            initialHeadingIndex?: number
         ) => {
             try {
                 const payload = await library.ensureContent(book);
-                const fresh = library.books.find((item) => item.filename === book.filename) || book;
+                const canonicalName = payload.filename || book.filename;
+                const matched = library.books.find((item) => item.filename === canonicalName);
+                const fresh: BookSummary = matched
+                    ? { ...matched, frontmatter: payload.frontmatter }
+                    : {
+                          ...book,
+                          filename: canonicalName,
+                          frontmatter: payload.frontmatter,
+                          url: '/' + canonicalName.split('/').map(encodeURIComponent).join('/')
+                      };
+                study.migrateLegacyIfNeeded(canonicalName);
                 setReader({
                     book: fresh,
                     content: payload.content,
                     revision: payload.revision,
                     initialQuery,
-                    initialTarget
+                    initialTarget,
+                    initialHeadingIndex
                 });
+                if (payload.movedFrom && payload.movedFrom !== canonicalName) {
+                    notify('کتاب به پوشهٔ جدید جابه‌جا شده بود؛ مسیر آن به‌روزرسانی شد.', 'info');
+                }
                 panels.closePanel('filter');
             } catch (error) {
                 notify(error instanceof Error ? error.message : 'بارگذاری کتاب انجام نشد.', 'error');
             }
         },
-        [library, notify, panels]
+        [library, notify, panels, study]
     );
 
     const openBookByFilename = useCallback(
-        async (filename: string, pageNumber?: number, excerpt?: string) => {
+        async (
+            filename: string,
+            pageNumber?: number,
+            excerpt?: string,
+            headingIndex?: number
+        ) => {
             const target: ReaderTarget | undefined =
                 typeof pageNumber === 'number' && Number.isFinite(pageNumber) && pageNumber > 0
                     ? {
@@ -306,29 +344,38 @@ export default function App() {
             try {
                 const existing = library.books.find((item) => item.filename === filename);
                 if (existing) {
-                    await openBook(existing, undefined, target);
+                    await openBook(existing, undefined, target, headingIndex);
                     return;
                 }
                 const payload = await api.content(filename);
+                const canonicalName = payload.filename || filename;
                 const fallbackBook: BookSummary = {
-                    filename: payload.filename,
+                    filename: canonicalName,
                     frontmatter: payload.frontmatter,
                     size: payload.content.length,
                     modifiedAt: new Date().toISOString(),
-                    url: '/' + filename.split('/').map(encodeURIComponent).join('/')
+                    url: '/' + canonicalName.split('/').map(encodeURIComponent).join('/')
                 };
+                study.migrateLegacyIfNeeded(canonicalName);
                 setReader({
                     book: fallbackBook,
                     content: payload.content,
                     revision: payload.revision,
-                    initialTarget: target
+                    initialTarget: target,
+                    initialHeadingIndex: headingIndex
                 });
+                if (payload.movedFrom && payload.movedFrom !== canonicalName) {
+                    notify('کتاب به پوشهٔ جدید جابه‌جا شده بود؛ مسیر آن به‌روزرسانی شد.', 'info');
+                }
                 void library.refresh();
             } catch (error) {
+                if (error instanceof ApiError && error.status === 404) {
+                    void library.refresh();
+                }
                 notify(error instanceof Error ? error.message : 'باز کردن کتاب انجام نشد.', 'error');
             }
         },
-        [library, notify, openBook]
+        [library, notify, openBook, study]
     );
 
     const handleAssistantLibraryChanged = useCallback(
@@ -479,8 +526,16 @@ export default function App() {
     const clearFilters = useCallback(() => setFilters({ ...emptyFilters, query: filters.query, scope: filters.scope }), [filters.query, filters.scope]);
 
     const isBlocked = useCallback(
-        () => Boolean(reader) || addOpen || Boolean(editing) || Boolean(document.querySelector('.modal-layer')),
-        [reader, addOpen, editing]
+        () =>
+            Boolean(reader) ||
+            addOpen ||
+            addAudioOpen ||
+            Boolean(editing) ||
+            Boolean(editingAudio) ||
+            Boolean(inspectedAudioId) ||
+            audioPlayer.drawerOpen ||
+            Boolean(document.querySelector('.modal-layer')),
+        [reader, addOpen, addAudioOpen, editing, editingAudio, inspectedAudioId, audioPlayer.drawerOpen]
     );
 
     const hotkeys = useMemo(
@@ -516,16 +571,39 @@ export default function App() {
         (id) => panels.panels[id].open && panels.panels[id].minimized
     );
 
+    const drawerAudiobook = useMemo(() => {
+        if (inspectedAudioId) {
+            return audioLib.audiobooks.find((item) => item.id === inspectedAudioId) ?? null;
+        }
+        if (audioPlayer.drawerOpen && audioPlayer.activeBook) {
+            return audioPlayer.activeBook;
+        }
+        return null;
+    }, [inspectedAudioId, audioLib.audiobooks, audioPlayer.drawerOpen, audioPlayer.activeBook]);
+
+    const linkedReaderAudio = useMemo(() => {
+        if (!reader) return null;
+        return audioLib.audiobooks.find((item) => item.linkedBook === reader.book.filename) ?? null;
+    }, [reader, audioLib.audiobooks]);
+
     return (
-        <div className="app">
+        <div className={audioPlayer.activeBook ? 'app app--has-player' : 'app'}>
             <span className="app__orb app__orb--1" aria-hidden="true" />
             <span className="app__orb app__orb--2" aria-hidden="true" />
 
             <TopBar
                 theme={settings.theme}
+                workspace={workspace}
                 filterCount={activeFilterCount(filters)}
-                loading={library.loading}
+                audioCount={audioLib.audiobooks.length}
+                notesCount={study.totals.totalItems}
+                audioPlaying={audioPlayer.playing}
+                loading={workspace === 'audio' ? audioLib.loading : workspace === 'notes' ? study.loading : library.loading}
                 onCycleTheme={settings.cycleTheme}
+                onSwitchWorkspace={(mode) => {
+                    setWorkspace(mode);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
                 onFilter={openFilters}
                 onSettings={() => panels.togglePanel('settings')}
                 onReport={() => panels.togglePanel('report')}
@@ -533,64 +611,135 @@ export default function App() {
                 onBackups={() => panels.togglePanel('backups')}
                 onAssistant={() => panels.togglePanel('assistant')}
                 onAdd={() => setAddOpen(true)}
-                onRefresh={() => void library.refresh()}
+                onAddAudio={() => setAddAudioOpen(true)}
+                onRefresh={() => {
+                    if (workspace === 'audio') {
+                        void audioLib.refresh(true);
+                    } else if (workspace === 'notes') {
+                        void study.refresh();
+                    } else {
+                        void library.refresh();
+                    }
+                }}
                 onHome={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
             />
 
             <main className="app__main">
-                <Hero
-                    total={library.books.length}
-                    sections={sectionCount}
-                    favorites={favoriteCount}
-                    read={readCount}
-                    query={filters.query}
-                    scope={filters.scope}
-                    inFiltered={filters.inFiltered}
-                    loading={library.loading}
-                    options={searchOptions}
-                    onlySelected={onlySelected}
-                    selectionCount={selection.size}
-                    onOptions={setSearchOptions}
-                    onOnlySelected={setOnlySelected}
-                    onQuery={(query) => setFilters((current) => ({ ...current, query }))}
-                    onScope={(scope) => setFilters((current) => ({ ...current, scope }))}
-                    onInFiltered={(inFiltered) => setFilters((current) => ({ ...current, inFiltered }))}
-                    onOpenFilters={openFilters}
-                    onOpenSearch={openSearchPanel}
-                    onAdd={() => setAddOpen(true)}
-                />
+                {workspace === 'audio' ? (
+                    <AudioLibraryView
+                        audiobooks={audioLib.audiobooks}
+                        textBooks={library.books}
+                        stats={audioLib.stats}
+                        audioDir={audioLib.audioDir}
+                        loading={audioLib.loading}
+                        error={audioLib.error}
+                        player={audioPlayer}
+                        onAddAudio={() => setAddAudioOpen(true)}
+                        onRescan={() => void audioLib.refresh(true)}
+                        onInspect={(book) => setInspectedAudioId(book.id)}
+                        onEdit={(book) => setEditingAudio(book)}
+                        onToggleFinished={(book) => {
+                            void audioLib
+                                .saveMeta(book.id, { finished: !book.finished })
+                                .then(() =>
+                                    notify(
+                                        book.finished
+                                            ? 'کتاب صوتی به شنیده‌نشده برگشت.'
+                                            : 'کتاب صوتی شنیده‌شده علامت‌گذاری شد.'
+                                    )
+                                )
+                                .catch((err) =>
+                                    notify(
+                                        err instanceof Error ? err.message : 'ذخیرهٔ وضعیت انجام نشد.',
+                                        'error'
+                                    )
+                                );
+                        }}
+                        onOpenLinkedBook={(filename) => void openBookByFilename(filename)}
+                        onLinkBook={async (audioId, filename) => {
+                            try {
+                                await audioLib.saveMeta(audioId, { linkedBook: filename });
+                                notify('اتصال هوشمند کتاب صوتی و متنی انجام شد.', 'success');
+                            } catch (err) {
+                                notify(err instanceof Error ? err.message : 'اتصال انجام نشد.', 'error');
+                            }
+                        }}
+                    />
+                ) : workspace === 'notes' ? (
+                    <NotesLibraryView
+                        records={study.records}
+                        books={library.books}
+                        totals={study.totals}
+                        loading={study.loading}
+                        onOpenBook={(filename, pageIndex, quote) =>
+                            void openBookByFilename(
+                                filename,
+                                typeof pageIndex === 'number' ? pageIndex + 1 : undefined,
+                                quote
+                            )
+                        }
+                        onUpdateHighlight={study.updateHighlight}
+                        onDeleteHighlight={study.deleteHighlight}
+                        onDeleteBookmark={study.deleteBookmark}
+                        notify={notify}
+                    />
+                ) : (
+                    <>
+                        <Hero
+                            total={library.books.length}
+                            sections={sectionCount}
+                            favorites={favoriteCount}
+                            read={readCount}
+                            query={filters.query}
+                            scope={filters.scope}
+                            inFiltered={filters.inFiltered}
+                            loading={library.loading}
+                            options={searchOptions}
+                            onlySelected={onlySelected}
+                            selectionCount={selection.size}
+                            onOptions={setSearchOptions}
+                            onOnlySelected={setOnlySelected}
+                            onQuery={(query) => setFilters((current) => ({ ...current, query }))}
+                            onScope={(scope) => setFilters((current) => ({ ...current, scope }))}
+                            onInFiltered={(inFiltered) => setFilters((current) => ({ ...current, inFiltered }))}
+                            onOpenFilters={openFilters}
+                            onOpenSearch={openSearchPanel}
+                            onAdd={() => setAddOpen(true)}
+                        />
 
-                {library.error ? (
-                    <div className="error-banner" role="alert">
-                        <Icon name="alert" size={18} />
-                        <span>{library.error}</span>
-                        <button type="button" onClick={() => void library.refresh()}>
-                            تلاش دوباره
-                        </button>
-                    </div>
-                ) : null}
+                        {library.error ? (
+                            <div className="error-banner" role="alert">
+                                <Icon name="alert" size={18} />
+                                <span>{library.error}</span>
+                                <button type="button" onClick={() => void library.refresh()}>
+                                    تلاش دوباره
+                                </button>
+                            </div>
+                        ) : null}
 
-                <LibraryView
-                    books={visibleBooks}
-                    totalBooks={library.books.length}
-                    filters={filters}
-                    loading={library.loading}
-                    selection={selection}
-                    searchOutcome={searchOutcome}
-                    searchLoading={searchLoading}
-                    searchActive={filters.scope !== 'books' && filters.query.trim().length >= 2}
-                    onOpen={(book) => void openBook(book)}
-                    onEdit={setEditing}
-                    onToggleRead={(book) => void toggleRead(book)}
-                    onSelectionChange={setSelection}
-                    onOpenHit={openHit}
-                    onOpenSearchBook={openSearchBook}
-                    onOpenFilters={openFilters}
-                    onFiltersChange={setFilters}
-                    onClearFilters={clearFilters}
-                    onAdd={() => setAddOpen(true)}
-                    onBatch={() => panels.openPanel('batch')}
-                />
+                        <LibraryView
+                            books={visibleBooks}
+                            totalBooks={library.books.length}
+                            filters={filters}
+                            loading={library.loading}
+                            selection={selection}
+                            searchOutcome={searchOutcome}
+                            searchLoading={searchLoading}
+                            searchActive={filters.scope !== 'books' && filters.query.trim().length >= 2}
+                            onOpen={(book) => void openBook(book)}
+                            onEdit={setEditing}
+                            onToggleRead={(book) => void toggleRead(book)}
+                            onSelectionChange={setSelection}
+                            onOpenHit={openHit}
+                            onOpenSearchBook={openSearchBook}
+                            onOpenFilters={openFilters}
+                            onFiltersChange={setFilters}
+                            onClearFilters={clearFilters}
+                            onAdd={() => setAddOpen(true)}
+                            onBatch={() => panels.openPanel('batch')}
+                        />
+                    </>
+                )}
             </main>
 
             <Footer
@@ -809,11 +958,29 @@ export default function App() {
 
             {reader ? (
                 <Reader
-                    key={`${reader.book.filename}-${reader.initialQuery || ''}-${reader.initialTarget?.pageIndex ?? ''}-${reader.initialTarget?.matchIndex ?? ''}`}
+                    key={`${reader.book.filename}-${reader.initialQuery || ''}-${reader.initialTarget?.pageIndex ?? ''}-${reader.initialTarget?.matchIndex ?? ''}-${reader.initialHeadingIndex ?? ''}`}
                     book={reader.book}
                     content={reader.content}
                     initialQuery={reader.initialQuery}
                     initialTarget={reader.initialTarget}
+                    initialHeadingIndex={reader.initialHeadingIndex}
+                    readerFontSize={settings.readerFontSize}
+                    onReaderFontSizeChange={settings.setReaderFontSize}
+                    studyRecord={study.getRecord(reader.book.filename)}
+                    onSavePosition={(pos, immediate) =>
+                        study.savePosition(reader.book.filename, pos, immediate)
+                    }
+                    onAddBookmark={(payload) => study.addBookmark(reader.book.filename, payload)}
+                    onDeleteBookmark={(id) => study.deleteBookmark(reader.book.filename, id)}
+                    onAddHighlight={(payload) => study.addHighlight(reader.book.filename, payload)}
+                    onUpdateHighlight={(id, patch) =>
+                        study.updateHighlight(reader.book.filename, id, patch)
+                    }
+                    onDeleteHighlight={(id) => study.deleteHighlight(reader.book.filename, id)}
+                    onOpenNotesView={() => {
+                        setWorkspace('notes');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
                     bilingualDisplay={settings.bilingual.display}
                     onBilingualDisplay={(display) =>
                         settings.setBilingual({ ...settings.bilingual, display })
@@ -824,9 +991,63 @@ export default function App() {
                     onEdit={() => setEditing(reader.book)}
                     onTranslate={() => setTranslating(true)}
                     onAssistant={() => panels.openPanel('assistant')}
+                    hasLinkedAudio={Boolean(linkedReaderAudio)}
+                    isAudioPlaying={
+                        Boolean(linkedReaderAudio) &&
+                        audioPlayer.activeBook?.id === linkedReaderAudio?.id &&
+                        audioPlayer.playing
+                    }
+                    onToggleLinkedAudio={() => {
+                        if (!linkedReaderAudio) return;
+                        if (audioPlayer.activeBook?.id === linkedReaderAudio.id) {
+                            audioPlayer.togglePlay();
+                        } else {
+                            audioPlayer.playBook(linkedReaderAudio);
+                        }
+                    }}
                     notify={notify}
                 />
             ) : null}
+
+            <AddAudiobookDialog
+                open={addAudioOpen}
+                folders={audioLib.folders}
+                onClose={() => setAddAudioOpen(false)}
+                onUploaded={() => audioLib.refresh(false)}
+                notify={notify}
+            />
+
+            <EditAudiobookDialog
+                audiobook={editingAudio}
+                textBooks={library.books}
+                onClose={() => setEditingAudio(null)}
+                onSave={audioLib.saveMeta}
+                notify={notify}
+            />
+
+            <AudioPlayerDrawer
+                audiobook={drawerAudiobook}
+                open={Boolean(drawerAudiobook)}
+                player={audioPlayer}
+                onClose={() => {
+                    setInspectedAudioId(null);
+                    audioPlayer.setDrawerOpen(false);
+                }}
+                onEdit={(book) => setEditingAudio(book)}
+                onDelete={async (id) => {
+                    await audioLib.removeBook(id);
+                    notify('کتاب صوتی حذف شد.', 'info');
+                }}
+                onSaveMeta={audioLib.saveMeta}
+                onOpenLinkedBook={(filename, headingIndex) =>
+                    void openBookByFilename(filename, undefined, undefined, headingIndex)
+                }
+            />
+
+            <AudioMiniPlayer
+                player={audioPlayer}
+                onOpenLinkedBook={(filename) => void openBookByFilename(filename)}
+            />
 
             <TranslateDialog
                 open={translating && Boolean(reader)}

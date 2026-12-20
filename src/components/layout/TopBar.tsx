@@ -5,9 +5,14 @@ import { IconButton } from '../ui/Controls';
 
 interface TopBarProps {
     theme: ThemeName;
+    workspace: 'books' | 'audio' | 'notes';
     filterCount: number;
+    audioCount: number;
+    notesCount?: number;
+    audioPlaying: boolean;
     loading: boolean;
     onCycleTheme: () => void;
+    onSwitchWorkspace: (mode: 'books' | 'audio' | 'notes') => void;
     onFilter: () => void;
     onSettings: () => void;
     onReport: () => void;
@@ -15,6 +20,7 @@ interface TopBarProps {
     onBackups: () => void;
     onAssistant: () => void;
     onAdd: () => void;
+    onAddAudio: () => void;
     onRefresh: () => void;
     onHome: () => void;
 }
@@ -25,13 +31,14 @@ interface NavActionProps {
     onClick: () => void;
     badge?: number;
     primary?: boolean;
+    active?: boolean;
 }
 
-function NavAction({ icon, label, onClick, badge, primary }: NavActionProps) {
+function NavAction({ icon, label, onClick, badge, primary, active }: NavActionProps) {
     return (
         <button
             type="button"
-            className={cn('nav-action', primary && 'nav-action--primary')}
+            className={cn('nav-action', primary && 'nav-action--primary', active && 'is-active')}
             onClick={onClick}
             title={label}
         >
@@ -44,9 +51,14 @@ function NavAction({ icon, label, onClick, badge, primary }: NavActionProps) {
 
 export function TopBar({
     theme,
+    workspace,
     filterCount,
+    audioCount,
+    notesCount,
+    audioPlaying,
     loading,
     onCycleTheme,
+    onSwitchWorkspace,
     onFilter,
     onSettings,
     onReport,
@@ -54,6 +66,7 @@ export function TopBar({
     onBackups,
     onAssistant,
     onAdd,
+    onAddAudio,
     onRefresh,
     onHome
 }: TopBarProps) {
@@ -71,7 +84,29 @@ export function TopBar({
                 </button>
 
                 <nav className="topbar__nav" aria-label="دسترسی سریع">
-                    <NavAction icon="books" label="کتابخانه" onClick={onHome} />
+                    <NavAction
+                        icon="books"
+                        label="کتابخانه"
+                        active={workspace === 'books'}
+                        onClick={() => {
+                            onSwitchWorkspace('books');
+                            onHome();
+                        }}
+                    />
+                    <NavAction
+                        icon="headphones"
+                        label={audioPlaying ? 'صوتی (در حال پخش)' : 'کتابخانهٔ صوتی'}
+                        active={workspace === 'audio'}
+                        badge={audioCount || undefined}
+                        onClick={() => onSwitchWorkspace('audio')}
+                    />
+                    <NavAction
+                        icon="quote"
+                        label="یادداشت‌ها"
+                        active={workspace === 'notes'}
+                        badge={notesCount || undefined}
+                        onClick={() => onSwitchWorkspace('notes')}
+                    />
                     <NavAction icon="filter" label="فیلترها" onClick={onFilter} badge={filterCount} />
                     <NavAction icon="chart" label="گزارش" onClick={onReport} />
                     <NavAction icon="tools" label="ابزارهای گروهی" onClick={onBatch} />
@@ -92,9 +127,13 @@ export function TopBar({
                         onClick={onCycleTheme}
                     />
                     <IconButton icon="settings" label="تنظیمات" onClick={onSettings} />
-                    <button type="button" className="btn btn--primary btn--sm topbar__add" onClick={onAdd}>
+                    <button
+                        type="button"
+                        className="btn btn--primary btn--sm topbar__add"
+                        onClick={workspace === 'audio' ? onAddAudio : onAdd}
+                    >
                         <Icon name="plus" size={16} />
-                        <span>افزودن کتاب</span>
+                        <span>{workspace === 'audio' ? 'افزودن صوتی' : 'افزودن کتاب'}</span>
                     </button>
                 </div>
             </div>

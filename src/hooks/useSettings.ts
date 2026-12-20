@@ -72,6 +72,7 @@ interface StoredPreferences {
     font: string;
     zoom: number;
     cornerRadius: number;
+    readerFontSize: number;
     bilingual: BilingualSettings;
 }
 
@@ -80,6 +81,7 @@ const defaults: StoredPreferences = {
     font: 'Vazirmatn',
     zoom: 100,
     cornerRadius: 22,
+    readerFontSize: 100,
     bilingual: DEFAULT_BILINGUAL_SETTINGS
 };
 
@@ -180,6 +182,9 @@ function readPreferences(): StoredPreferences {
             cornerRadius: Number.isFinite(Number(parsed.cornerRadius))
                 ? Math.min(36, Math.max(0, Number(parsed.cornerRadius)))
                 : defaults.cornerRadius,
+            readerFontSize: Number.isFinite(Number(parsed.readerFontSize))
+                ? Math.min(200, Math.max(70, Number(parsed.readerFontSize)))
+                : defaults.readerFontSize,
             bilingual: normalizeBilingual(parsed.bilingual)
         };
     } catch {
@@ -222,13 +227,38 @@ export function useSettings() {
         }
     }, [preferences]);
 
+    const hydratedFromServer = useRef(false);
+    const prefsSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
     useEffect(() => {
         let active = true;
         api.settings()
             .then((settings) => {
                 if (!active) return;
-                const savedRadius = Number(settings.panelStyle?.cornerRadius);
-                if (Number.isFinite(savedRadius) && !localStorage.getItem(STORAGE_KEY)) {
+                const serverPrefs = settings.preferences;
+                const savedRadius = Number(serverPrefs?.cornerRadius ?? settings.panelStyle?.cornerRadius);
+                if (serverPrefs && Object.keys(serverPrefs).length > 0) {
+                    setPreferences((current) => ({
+                        theme: THEME_OPTIONS.some((option) => option.value === serverPrefs.theme)
+                            ? (serverPrefs.theme as ThemeName)
+                            : current.theme,
+                        font: FONT_OPTIONS.some((option) => option.value === serverPrefs.font)
+                            ? String(serverPrefs.font)
+                            : current.font,
+                        zoom: Number.isFinite(Number(serverPrefs.zoom))
+                            ? Math.min(140, Math.max(80, Math.round(Number(serverPrefs.zoom))))
+                            : current.zoom,
+                        cornerRadius: Number.isFinite(savedRadius)
+                            ? Math.min(36, Math.max(0, Math.round(savedRadius)))
+                            : current.cornerRadius,
+                        readerFontSize: Number.isFinite(Number(serverPrefs.readerFontSize))
+                            ? Math.min(200, Math.max(70, Math.round(Number(serverPrefs.readerFontSize))))
+                            : current.readerFontSize,
+                        bilingual: serverPrefs.bilingual
+                            ? normalizeBilingual(serverPrefs.bilingual)
+                            : current.bilingual
+                    }));
+                } else if (Number.isFinite(savedRadius) && !localStorage.getItem(STORAGE_KEY)) {
                     setPreferences((current) => ({ ...current, cornerRadius: savedRadius }));
                 }
                 if (typeof settings.media?.embedExternalImages === 'boolean') {
@@ -237,12 +267,26 @@ export function useSettings() {
             })
             .catch(() => {})
             .finally(() => {
-                if (active) setReady(true);
+                if (active) {
+                    hydratedFromServer.current = true;
+                    setReady(true);
+                }
             });
         return () => {
             active = false;
         };
     }, []);
+
+    useEffect(() => {
+        if (!hydratedFromServer.current) return;
+        if (prefsSaveTimer.current) clearTimeout(prefsSaveTimer.current);
+        prefsSaveTimer.current = setTimeout(() => {
+            void api.savePreferences(preferences).catch(() => {});
+        }, 400);
+        return () => {
+            if (prefsSaveTimer.current) clearTimeout(prefsSaveTimer.current);
+        };
+    }, [preferences]);
 
     const setTheme = useCallback((theme: ThemeName) => {
         setPreferences((current) => ({ ...current, theme }));
@@ -301,6 +345,13 @@ export function useSettings() {
         }
     }, [embedImages]);
 
+    const setReaderFontSize = useCallback((readerFontSize: number) => {
+        setPreferences((current) => ({
+            ...current,
+            readerFontSize: Math.min(200, Math.max(70, Math.round(readerFontSize)))
+        }));
+    }, []);
+
     return {
         ...preferences,
         embedImages,
@@ -309,6 +360,7 @@ export function useSettings() {
         setFont,
         setZoom,
         setCornerRadius,
+        setReaderFontSize,
         setBilingual,
         resetBilingual,
         cycleTheme,
