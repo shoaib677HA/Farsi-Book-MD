@@ -37,7 +37,8 @@ interface SettingsPanelProps {
 }
 
 const SHORTCUTS: [string, string][] = [
-    ['/', 'جست‌وجو در کتابخانه'],
+    ['Ctrl+K', 'جست‌وجوی سریع و متن کتاب‌ها'],
+    ['/', 'باز کردن جست‌وجو'],
     ['F', 'پنل فیلترها'],
     ['S', 'پنل تنظیمات'],
     ['G', 'گزارش کتابخانه'],
@@ -239,24 +240,20 @@ export function SettingsPanel({
         }
     };
 
+    const copyLibraryPath = async () => {
+        if (!libraryDir) return;
+        try {
+            await navigator.clipboard.writeText(libraryDir);
+            notify('مسیر کتابخانه کپی شد.', 'success');
+        } catch {
+            notify('کپی مسیر انجام نشد.', 'error');
+        }
+    };
+
     const themeLabel = THEME_OPTIONS.find((option) => option.value === theme)?.label ?? '';
 
     return (
         <div className="settings-panel">
-            <div className="settings-hero">
-                <span className="settings-hero__icon">
-                    <Icon name="sparkles" size={20} />
-                </span>
-                <div className="settings-hero__copy">
-                    <span>مرکز شخصی‌سازی</span>
-                    <strong>کتابخانه‌تان را برای خودتان بسازید</strong>
-                    <p>ظاهر، کتابخانه، مترجم و داده‌ها — هر بخش جداگانه و مرتب.</p>
-                </div>
-                <em className="settings-hero__badge">
-                    <Icon name="check" size={11} /> ذخیرهٔ خودکار
-                </em>
-            </div>
-
             <nav className="settings-tabs" role="tablist" aria-label="بخش‌های تنظیمات">
                 {TABS.map((item) => (
                     <button
@@ -331,11 +328,22 @@ export function SettingsPanel({
                     <div className="settings-block">
                         <div className="settings-block__row">
                             <span className="settings-block__label">بزرگ‌نمایی برنامه</span>
-                            <span className="settings-block__value">{faNumber(zoom)}٪</span>
+                            <div className="settings-block__meta">
+                                {zoom !== 100 ? (
+                                    <button
+                                        type="button"
+                                        className="settings-inline-link"
+                                        onClick={() => onZoom(100)}
+                                    >
+                                        بازنشانی
+                                    </button>
+                                ) : null}
+                                <span className="settings-block__value">{faNumber(zoom)}٪</span>
+                            </div>
                         </div>
                         <div className="zoom-row">
                             <button type="button" onClick={() => onZoom(zoom - 5)} aria-label="کوچک‌تر">
-                                <Icon name="zoomOut" size={17} />
+                                <Icon name="zoomOut" size={16} />
                             </button>
                             <input
                                 type="range"
@@ -347,7 +355,7 @@ export function SettingsPanel({
                                 aria-label="بزرگ‌نمایی برنامه"
                             />
                             <button type="button" onClick={() => onZoom(zoom + 5)} aria-label="بزرگ‌تر">
-                                <Icon name="zoomIn" size={17} />
+                                <Icon name="zoomIn" size={16} />
                             </button>
                         </div>
                     </div>
@@ -355,7 +363,18 @@ export function SettingsPanel({
                     <div className="settings-block">
                         <div className="settings-block__row">
                             <span className="settings-block__label">گردی گوشهٔ پنل‌ها</span>
-                            <span className="settings-block__value">{faNumber(cornerRadius)} پیکسل</span>
+                            <div className="settings-block__meta">
+                                {cornerRadius !== 22 ? (
+                                    <button
+                                        type="button"
+                                        className="settings-inline-link"
+                                        onClick={() => onCornerRadius(22)}
+                                    >
+                                        بازنشانی
+                                    </button>
+                                ) : null}
+                                <span className="settings-block__value">{faNumber(cornerRadius)} پیکسل</span>
+                            </div>
                         </div>
                         <input
                             type="range"
@@ -366,7 +385,7 @@ export function SettingsPanel({
                             onChange={(event) => onCornerRadius(Number(event.target.value))}
                             aria-label="گردی گوشه پنل‌ها"
                         />
-                        <div className="radius-preview">پیش‌نمایش گوشه‌های پنل</div>
+                        <div className="radius-preview">پیش‌نمایش گوشهٔ پنجره‌ها و پنل‌ها</div>
                     </div>
 
                     <div className="settings-block">
@@ -405,40 +424,27 @@ export function SettingsPanel({
                     <div className="library-hub__head">
                         <div className="library-hub__title-group">
                             <span className="library-hub__icon">
-                                <Icon name="books" size={18} />
+                                <Icon name="books" size={17} />
                             </span>
                             <div>
                                 <h3 className="library-hub__title">مدیریت کتابخانه</h3>
-                                <p className="library-hub__subtitle">مسیر فعال کتاب‌ها، وضعیت مجموعه و سازمان‌دهی پوشه‌ها</p>
+                                <p className="library-hub__subtitle">مسیر فعال، وضعیت مجموعه و سازمان‌دهی پوشه‌ها</p>
                             </div>
                         </div>
-                        <span className="library-hub__status">
-                            <span className="library-hub__status-dot" aria-hidden="true" />
-                            متصل
-                        </span>
                     </div>
 
                     <div className="library-facts">
                         <div className="library-fact-card">
-                            <span className="library-fact-card__icon">
-                                <Icon name="book" size={14} />
-                            </span>
                             <strong>{faNumber(bookCount)}</strong>
                             <span>کتاب</span>
                         </div>
                         <div className="library-fact-card">
-                            <span className="library-fact-card__icon">
-                                <Icon name="folder" size={14} />
-                            </span>
                             <strong>{faNumber(folders.length)}</strong>
                             <span>پوشه</span>
                         </div>
                         <div className="library-fact-card">
-                            <span className="library-fact-card__icon">
-                                <Icon name="layers" size={14} />
-                            </span>
                             <strong>{faBytes(libraryBytes)}</strong>
-                            <span>حجم کتابخانه</span>
+                            <span>حجم</span>
                         </div>
                     </div>
 
@@ -448,11 +454,22 @@ export function SettingsPanel({
                                 <Icon name="folder" size={14} />
                                 پوشهٔ فعال کتابخانه
                             </span>
-                            <span className="library-folder-card__hint">تغییر آنی بدون نیاز به راه‌اندازی مجدد</span>
+                            <span className="library-folder-card__hint">تغییر آنی</span>
                         </div>
                         <div className="library-path" title={libraryDir}>
                             <Icon name="folder" size={14} />
                             <span dir="ltr">{libraryDir || '—'}</span>
+                            {libraryDir ? (
+                                <button
+                                    type="button"
+                                    className="library-path__copy"
+                                    onClick={() => void copyLibraryPath()}
+                                    title="کپی مسیر"
+                                    aria-label="کپی مسیر کتابخانه"
+                                >
+                                    <Icon name="copy" size={13} />
+                                </button>
+                            ) : null}
                         </div>
                         <div className="library-folder-card__actions">
                             <Button
@@ -653,43 +670,18 @@ export function SettingsPanel({
             </div>
 
             <div className="settings-group" role="tabpanel" aria-label="درباره و میانبرها" hidden={tab !== 'about'}>
-                <section className="settings-section dev-card" aria-label="دربارهٔ برنامه و توسعه‌دهنده">
-                    <span className="dev-card__aurora dev-card__aurora--one" aria-hidden="true" />
-                    <span className="dev-card__aurora dev-card__aurora--two" aria-hidden="true" />
-                    <span className="dev-card__shine" aria-hidden="true" />
-
-                    <div className="dev-card__head">
-                        <div className="dev-avatar">
-                            <span className="dev-avatar__glow" aria-hidden="true" />
-                            <span className="dev-avatar__ring dev-avatar__ring--outer" aria-hidden="true" />
-                            <span className="dev-avatar__ring dev-avatar__ring--inner" aria-hidden="true" />
-                            <span className="dev-avatar__core">
-                                <span className="dev-avatar__sheen" aria-hidden="true" />
-                                <span className="dev-avatar__letter">م</span>
-                            </span>
-                            <span className="dev-avatar__dot dev-avatar__dot--a" aria-hidden="true" />
-                            <span className="dev-avatar__dot dev-avatar__dot--b" aria-hidden="true" />
+                <section className="settings-section dev-card-modern" aria-label="دربارهٔ برنامه و توسعه‌دهنده">
+                    <div className="dev-card-modern__head">
+                        <div className="dev-card-modern__avatar" aria-hidden="true">م</div>
+                        <div className="dev-card-modern__identity">
+                            <strong className="dev-card-modern__name">محمد شعیب حبیبی</strong>
+                            <p className="dev-card-modern__role">توسعه‌دهنده و پشتیبان فنی · نسخهٔ ۲٫۰</p>
                         </div>
-                        <div className="dev-identity">
-                            <span className="dev-kicker">
-                                <span className="dev-kicker__dot" aria-hidden="true" />
-                                توسعه‌دهنده و پشتیبان فنی
-                            </span>
-                            <strong className="dev-name">محمد شعیب حبیبی</strong>
-                            <p className="dev-role">ساخت، نگهداری و پشتیبانی فنی کتابخانهٔ فارسی MD</p>
-                        </div>
-                        <em className="dev-version">
-                            <Icon name="sparkles" size={11} /> نسخهٔ ۲٫۰
-                        </em>
                     </div>
 
-                    <div className="dev-tags" aria-label="زمینه‌های فعالیت">
-                        {['طراحی رابط کاربری', 'توسعهٔ وب', 'پشتیبانی فنی'].map((tag, index) => (
-                            <span key={tag} className="dev-tag" style={{ animationDelay: `${0.16 + index * 0.08}s` }}>
-                                {tag}
-                            </span>
-                        ))}
-                    </div>
+                    <p className="dev-card-modern__meta">
+                        طراحی رابط کاربری · توسعهٔ وب · پشتیبانی فنی
+                    </p>
 
                     <div className="dev-app">
                         <span className="dev-app__icon">

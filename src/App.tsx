@@ -818,6 +818,7 @@ export default function App() {
                     {...PANEL_META.filter}
                     layout={panels.panels.filter.layout}
                     zIndex={zIndexFor('filter')}
+                    focused={panels.topPanel === 'filter'}
                     onFocus={() => panels.focusPanel('filter')}
                     onClose={() => panels.closePanel('filter')}
                     onMinimize={() => panels.minimizePanel('filter')}
@@ -870,6 +871,7 @@ export default function App() {
                     {...PANEL_META.settings}
                     layout={panels.panels.settings.layout}
                     zIndex={zIndexFor('settings')}
+                    focused={panels.topPanel === 'settings'}
                     onFocus={() => panels.focusPanel('settings')}
                     onClose={() => panels.closePanel('settings')}
                     onMinimize={() => panels.minimizePanel('settings')}
@@ -908,6 +910,7 @@ export default function App() {
                     {...PANEL_META.report}
                     layout={panels.panels.report.layout}
                     zIndex={zIndexFor('report')}
+                    focused={panels.topPanel === 'report'}
                     onFocus={() => panels.focusPanel('report')}
                     onClose={() => panels.closePanel('report')}
                     onMinimize={() => panels.minimizePanel('report')}
@@ -923,6 +926,7 @@ export default function App() {
                     {...PANEL_META.batch}
                     layout={panels.panels.batch.layout}
                     zIndex={zIndexFor('batch')}
+                    focused={panels.topPanel === 'batch'}
                     onFocus={() => panels.focusPanel('batch')}
                     onClose={() => panels.closePanel('batch')}
                     onMinimize={() => panels.minimizePanel('batch')}
@@ -944,6 +948,7 @@ export default function App() {
                     {...PANEL_META.backups}
                     layout={panels.panels.backups.layout}
                     zIndex={zIndexFor('backups')}
+                    focused={panels.topPanel === 'backups'}
                     onFocus={() => panels.focusPanel('backups')}
                     onClose={() => panels.closePanel('backups')}
                     onMinimize={() => panels.minimizePanel('backups')}
@@ -959,6 +964,7 @@ export default function App() {
                     {...PANEL_META.assistant}
                     layout={panels.panels.assistant.layout}
                     zIndex={zIndexFor('assistant')}
+                    focused={panels.topPanel === 'assistant'}
                     onFocus={() => panels.focusPanel('assistant')}
                     onClose={() => panels.closePanel('assistant')}
                     onMinimize={() => panels.minimizePanel('assistant')}

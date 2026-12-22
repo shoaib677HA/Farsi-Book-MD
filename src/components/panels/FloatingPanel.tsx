@@ -10,6 +10,7 @@ interface FloatingPanelProps {
     icon: IconName;
     layout: PanelLayout;
     zIndex: number;
+    focused?: boolean;
     footer?: ReactNode;
     className?: string;
     onFocus: () => void;
@@ -50,6 +51,7 @@ export function FloatingPanel({
     icon,
     layout,
     zIndex,
+    focused = false,
     footer,
     className,
     onFocus,
@@ -150,6 +152,7 @@ export function FloatingPanel({
         <section
             className={cn(
                 'floating-panel',
+                focused && 'is-focused',
                 layout.maximized && 'is-maximized',
                 interacting === 'move' && 'is-dragging',
                 interacting === 'resize' && 'is-resizing',
