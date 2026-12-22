@@ -97,9 +97,10 @@ export interface LibraryReport {
     sections: { name: string; books: number; words: number }[];
     authors: { name: string; books: number; words: number }[];
     duplicates: { files: string[] }[];
+    duplicateGroups?: { reason: 'title' | 'size'; label: string; files: string[] }[];
     largest: { filename: string; title: string; words: number; pages: number; bytes: number }[];
     longest: { filename: string; title: string; words: number; pages: number; bytes: number }[];
-    incomplete: { filename: string; title: string; missing: string[] }[];
+    incomplete: { filename: string; title: string; missing: string[]; words?: number; hasFrontmatter?: boolean }[];
     files: {
         filename: string;
         title: string;
@@ -767,6 +768,15 @@ export interface BookHighlight {
     quote: string;
     note: string;
     color: HighlightColor;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface CustomShelf {
+    id: string;
+    name: string;
+    color: HighlightColor;
+    books: string[];
     createdAt: string;
     updatedAt: string;
 }

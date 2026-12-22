@@ -125,13 +125,17 @@ import {
 import {
     addBookBookmark,
     addBookHighlight,
+    createCustomShelf,
     deleteBookBookmark,
     deleteBookHighlight,
+    deleteCustomShelf,
     exportStudyNotesMarkdown,
     getAllStudyState,
     getBookStudyState,
     saveBookPosition,
-    updateBookHighlight
+    toggleBookInShelf,
+    updateBookHighlight,
+    updateCustomShelf
 } from './server/study-state.js';
 
 async function readBookContent(filename: unknown): Promise<{
@@ -1372,6 +1376,39 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             return true;
         }
         sendJson(res, 405, { error: 'Method not allowed' });
+        return true;
+    }
+
+    if (route === '/api/study-state/shelves') {
+        if (req.method === 'POST') {
+            const data = await readJsonBody<{ name?: string; color?: string }>(req, 16 * 1024);
+            const shelf = await createCustomShelf(data);
+            sendJson(res, 201, { success: true, shelf });
+            return true;
+        }
+        if (req.method === 'PATCH') {
+            const data = await readJsonBody<{ id?: string; name?: string; color?: string; books?: string[] }>(
+                req,
+                64 * 1024
+            );
+            const shelf = await updateCustomShelf(data.id, data);
+            sendJson(res, 200, { success: true, shelf });
+            return true;
+        }
+        if (req.method === 'DELETE') {
+            const id = url.searchParams.get('id') || '';
+            const shelves = await deleteCustomShelf(id);
+            sendJson(res, 200, { success: true, shelves });
+            return true;
+        }
+        sendJson(res, 405, { error: 'Method not allowed' });
+        return true;
+    }
+
+    if (route === '/api/study-state/shelves/toggle' && req.method === 'POST') {
+        const data = await readJsonBody<{ id?: string; filename?: string }>(req, 16 * 1024);
+        const shelf = await toggleBookInShelf(data.id, data.filename);
+        sendJson(res, 200, { success: true, shelf });
         return true;
     }
 

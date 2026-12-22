@@ -1,14 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { activeFilterCount, sortBooks, type SortMode } from '../../lib/filters';
 import { faNumber, cn } from '../../lib/format';
-import type { BookSummary, LibraryFilters, SearchBookResult, SearchHitOpener, SearchOutcome } from '../../types';
+import type {
+    AudiobookSummary,
+    BookStudyRecord,
+    BookSummary,
+    CustomShelf,
+    HighlightColor,
+    LibraryFilters,
+    SearchBookResult,
+    SearchHitOpener,
+    SearchOutcome
+} from '../../types';
 import { Icon } from '../icons';
 import { Button, EmptyState, Segmented } from '../ui/Controls';
 import { BookCard } from './BookCard';
+import { ContinueShelf } from './ContinueShelf';
 import { SearchResults } from './SearchResults';
+import { ShelvesBar } from './ShelvesBar';
 
 interface LibraryViewProps {
     books: BookSummary[];
+    allBooks: BookSummary[];
     totalBooks: number;
     filters: LibraryFilters;
     loading: boolean;
@@ -16,6 +29,18 @@ interface LibraryViewProps {
     searchOutcome: SearchOutcome;
     searchLoading: boolean;
     searchActive: boolean;
+    studyRecords: Record<string, BookStudyRecord>;
+    audiobooks: AudiobookSummary[];
+    activeAudioId?: string | null;
+    audioPlaying?: boolean;
+    shelves: CustomShelf[];
+    activeShelfId: string | null;
+    onSelectShelf: (id: string | null) => void;
+    onCreateShelf: (name: string, color: HighlightColor) => Promise<void>;
+    onUpdateShelf: (id: string, patch: { name?: string; color?: HighlightColor }) => Promise<void>;
+    onDeleteShelf: (id: string) => Promise<void>;
+    onToggleBookShelf: (shelfId: string, filename: string) => Promise<void>;
+    onPlayAudio: (audiobook: AudiobookSummary) => void;
     onOpen: (book: BookSummary) => void;
     onEdit: (book: BookSummary) => void;
     onToggleRead: (book: BookSummary) => void;
@@ -38,6 +63,7 @@ const INITIAL_PAGE = 48;
 
 export function LibraryView({
     books,
+    allBooks,
     totalBooks,
     filters,
     loading,
@@ -45,6 +71,18 @@ export function LibraryView({
     searchOutcome,
     searchLoading,
     searchActive,
+    studyRecords,
+    audiobooks,
+    activeAudioId,
+    audioPlaying,
+    shelves,
+    activeShelfId,
+    onSelectShelf,
+    onCreateShelf,
+    onUpdateShelf,
+    onDeleteShelf,
+    onToggleBookShelf,
+    onPlayAudio,
     onOpen,
     onEdit,
     onToggleRead,
@@ -120,6 +158,18 @@ export function LibraryView({
 
     return (
         <section className="library" id="library">
+            {!searchActive ? (
+                <ContinueShelf
+                    books={allBooks}
+                    studyRecords={studyRecords}
+                    audiobooks={audiobooks}
+                    activeAudioId={activeAudioId}
+                    audioPlaying={audioPlaying}
+                    onOpenBook={onOpen}
+                    onPlayAudio={onPlayAudio}
+                />
+            ) : null}
+
             <div className="library__head">
                 <div>
                     <span className="library__eyebrow">کتابخانهٔ شما</span>
@@ -163,6 +213,18 @@ export function LibraryView({
                 </div>
             </div>
 
+            {!searchActive ? (
+                <ShelvesBar
+                    shelves={shelves}
+                    activeShelfId={activeShelfId}
+                    totalBooks={totalBooks}
+                    onSelectShelf={onSelectShelf}
+                    onCreateShelf={onCreateShelf}
+                    onUpdateShelf={onUpdateShelf}
+                    onDeleteShelf={onDeleteShelf}
+                />
+            ) : null}
+
             {active ? (
                 <div className="filter-chips">
                     <span className="filter-chips__label">
@@ -205,6 +267,8 @@ export function LibraryView({
                                 book={book}
                                 view={view}
                                 selected={selection.has(book.filename)}
+                                shelves={shelves}
+                                onToggleShelf={(shelfId) => void onToggleBookShelf(shelfId, book.filename)}
                                 onOpen={() => onOpen(book)}
                                 onSelect={(selected) => {
                                     const next = new Set(selection);

@@ -59,8 +59,10 @@ function AudiobookCard({
     view,
     isPlaying,
     isActive,
+    isQueued,
     progressPct,
     onPlay,
+    onToggleQueue,
     onInspect,
     onEdit,
     onToggleFinished,
@@ -70,8 +72,10 @@ function AudiobookCard({
     view: 'grid' | 'list';
     isPlaying: boolean;
     isActive: boolean;
+    isQueued: boolean;
     progressPct: number;
     onPlay: () => void;
+    onToggleQueue: () => void;
     onInspect: () => void;
     onEdit: () => void;
     onToggleFinished: () => void;
@@ -205,6 +209,14 @@ function AudiobookCard({
                     </button>
                     <button type="button" className="book-action" onClick={onInspect} title="فصل‌ها و نشانک‌ها">
                         <Icon name="list" size={14} />
+                    </button>
+                    <button
+                        type="button"
+                        className={cn('book-action', isQueued && 'is-on')}
+                        onClick={onToggleQueue}
+                        title={isQueued ? 'حذف از صف پخش' : 'افزودن به صف پخش'}
+                    >
+                        <Icon name={isQueued ? 'check' : 'plus'} size={14} />
                     </button>
                     {book.linkedBook ? (
                         <button type="button" className="book-action" onClick={onOpenLinkedBook} title="باز کردن کتاب متنی همراه">
@@ -534,8 +546,14 @@ export function AudioLibraryView({
                                 view={view}
                                 isActive={isActive}
                                 isPlaying={isPlaying}
+                                isQueued={player.queue.includes(book.id)}
                                 progressPct={progressPct}
                                 onPlay={() => (isActive ? player.togglePlay() : player.playBook(book))}
+                                onToggleQueue={() =>
+                                    player.queue.includes(book.id)
+                                        ? player.removeFromQueue(book.id)
+                                        : player.addToQueue(book.id)
+                                }
                                 onInspect={() => onInspect(book)}
                                 onEdit={() => onEdit(book)}
                                 onToggleFinished={() => onToggleFinished(book)}

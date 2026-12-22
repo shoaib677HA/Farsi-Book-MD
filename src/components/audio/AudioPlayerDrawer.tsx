@@ -7,6 +7,7 @@ import type { AudiobookSummary } from '../../types';
 import { Icon } from '../icons';
 import { Button, Rating, Segmented } from '../ui/Controls';
 import { Modal } from '../ui/Modal';
+import { AudioWaveformBar } from './AudioWaveformBar';
 
 const SPEEDS = [0.75, 1, 1.15, 1.25, 1.5, 1.75, 2];
 
@@ -31,6 +32,7 @@ const COVER_PAIRS: [string, string][] = [
 
 interface AudioPlayerDrawerProps {
     audiobook: AudiobookSummary | null;
+    allAudiobooks?: AudiobookSummary[];
     open: boolean;
     player: AudioPlayerControls;
     onClose: () => void;
@@ -45,6 +47,7 @@ interface AudioPlayerDrawerProps {
 
 export function AudioPlayerDrawer({
     audiobook,
+    allAudiobooks = [],
     open,
     player,
     onClose,
@@ -53,8 +56,9 @@ export function AudioPlayerDrawer({
     onSaveMeta,
     onOpenLinkedBook
 }: AudioPlayerDrawerProps) {
-    const [tab, setTab] = useState<'chapters' | 'bookmarks' | 'notes'>('chapters');
+    const [tab, setTab] = useState<'chapters' | 'bookmarks' | 'queue' | 'notes'>('chapters');
     const [bookmarkLabel, setBookmarkLabel] = useState('');
+    const [quickBmNote, setQuickBmNote] = useState('');
     const [notesDraft, setNotesDraft] = useState('');
     const [savingNotes, setSavingNotes] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -99,8 +103,12 @@ export function AudioPlayerDrawer({
     const activeTime = isCurrent ? player.currentTime : audiobook.progress.currentTime;
     const activeTrack = audiobook.tracks[activeTrackIdx] || audiobook.tracks[0];
     const activeDuration = isCurrent ? player.duration : activeTrack?.duration || 0;
-    const pct = activeDuration > 0 ? Math.min(100, Math.max(0, (activeTime / activeDuration) * 100)) : 0;
     const pair = COVER_PAIRS[hashString(audiobook.title) % COVER_PAIRS.length];
+    const trackBookmarks = audiobook.bookmarks.filter((bm) => bm.trackIndex === activeTrackIdx);
+    const queuedBooks = player.queue
+        .map((id) => allAudiobooks.find((b) => b.id === id))
+        .filter((b): b is AudiobookSummary => Boolean(b));
+    const isQueued = player.queue.includes(audiobook.id);
 
     const handleAddBookmark = async () => {
         if (!isCurrent) {
@@ -186,39 +194,59 @@ export function AudioPlayerDrawer({
                             <strong>{activeTrack?.title}</strong>
                         </div>
 
-                        <div className="audio-seek-wrap">
-                            <input
-                                type="range"
-                                className="audio-studio__seek"
-                                min={0}
-                                max={activeDuration || 100}
-                                step={0.5}
-                                value={Math.min(activeTime, activeDuration || 100)}
-                                onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    if (!isCurrent) player.playBook(audiobook, activeTrackIdx, val);
-                                    else player.seekTo(val);
-                                }}
-                                aria-label="نوار زمان پخش"
-                                style={{ ['--progress-pct' as string]: `${pct}%` }}
-                            />
-                            {isCurrent && player.loopA !== null && activeDuration > 0 ? (
-                                <span
-                                    className="audio-loop-overlay"
-                                    style={{
-                                        left: `${Math.min(100, (player.loopA / activeDuration) * 100)}%`,
-                                        width:
-                                            player.loopB !== null
-                                                ? `${Math.max(1, ((player.loopB - player.loopA) / activeDuration) * 100)}%`
-                                                : '2px'
-                                    }}
-                                />
-                            ) : null}
-                        </div>
+                        <AudioWaveformBar
+                            trackKey={`${audiobook.id}:${activeTrackIdx}`}
+                            streamUrl={activeTrack?.streamUrl || ''}
+                            trackSizeBytes={activeTrack?.size || 0}
+                            currentTime={activeTime}
+                            duration={activeDuration}
+                            bookmarks={trackBookmarks}
+                            loopA={isCurrent ? player.loopA : null}
+                            loopB={isCurrent ? player.loopB : null}
+                            loopEnabled={isCurrent ? player.loopEnabled : false}
+                            onSeek={(val) => {
+                                if (!isCurrent) player.playBook(audiobook, activeTrackIdx, val);
+                                else player.seekTo(val);
+                            }}
+                        />
 
                         <div className="audio-studio__times" dir="ltr">
                             <span>{formatClockTime(activeTime)}</span>
                             <span>{formatClockTime(activeDuration)}</span>
+                        </div>
+
+                        <div className="audio-quick-bm">
+                            <input
+                                type="text"
+                                className="input input--compact"
+                                placeholder={`یادداشت لحظه‌ای در ${formatClockTime(activeTime)}…`}
+                                value={quickBmNote}
+                                onChange={(e) => setQuickBmNote(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                        if (!isCurrent) player.playBook(audiobook);
+                                        void player.addBookmark(
+                                            quickBmNote.trim() || `نشانک در ${formatClockTime(activeTime)}`
+                                        );
+                                        setQuickBmNote('');
+                                    }
+                                }}
+                            />
+                            <button
+                                type="button"
+                                className="audio-quick-bm__btn"
+                                title="ثبت نشانک در همین لحظه"
+                                onClick={() => {
+                                    if (!isCurrent) player.playBook(audiobook);
+                                    void player.addBookmark(
+                                        quickBmNote.trim() || `نشانک در ${formatClockTime(activeTime)}`
+                                    );
+                                    setQuickBmNote('');
+                                }}
+                            >
+                                <Icon name="bookmark" size={14} />
+                                <span>ثبت</span>
+                            </button>
                         </div>
 
                         <div className="audio-studio__controls">
@@ -404,6 +432,16 @@ export function AudioPlayerDrawer({
                             <Button variant="soft" size="sm" icon="edit" onClick={() => onEdit(audiobook)}>
                                 ویرایش مشخصات
                             </Button>
+                            <Button
+                                variant={isQueued ? 'primary' : 'soft'}
+                                size="sm"
+                                icon={isQueued ? 'check' : 'plus'}
+                                onClick={() =>
+                                    isQueued ? player.removeFromQueue(audiobook.id) : player.addToQueue(audiobook.id)
+                                }
+                            >
+                                {isQueued ? 'در صف پخش' : 'افزودن به صف'}
+                            </Button>
                             {!confirmDelete ? (
                                 <Button variant="ghost" size="sm" icon="trash" onClick={() => setConfirmDelete(true)}>
                                     حذف
@@ -435,9 +473,10 @@ export function AudioPlayerDrawer({
                         onChange={setTab}
                         ariaLabel="بخش‌های کتاب صوتی"
                         options={[
-                            { value: 'chapters', label: 'فصل‌ها و فایل‌ها', icon: 'list', count: audiobook.trackCount },
+                            { value: 'chapters', label: 'فصل‌ها', icon: 'list', count: audiobook.trackCount },
                             { value: 'bookmarks', label: 'نشانک‌ها', icon: 'bookmark', count: audiobook.bookmarks.length },
-                            { value: 'notes', label: 'یادداشت و مشخصات', icon: 'file' }
+                            { value: 'queue', label: 'صف پخش', icon: 'play', count: queuedBooks.length },
+                            { value: 'notes', label: 'یادداشت', icon: 'file' }
                         ]}
                     />
 
@@ -542,6 +581,76 @@ export function AudioPlayerDrawer({
                                             >
                                                 <Icon name="trash" size={14} />
                                             </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    ) : null}
+
+                    {tab === 'queue' ? (
+                        <div className="audio-queue">
+                            <div className="audio-queue__head">
+                                <span>
+                                    {queuedBooks.length
+                                        ? `${faNumber(queuedBooks.length)} کتاب در صف پخش خودکار`
+                                        : 'صف پخش خالی است'}
+                                </span>
+                                {queuedBooks.length ? (
+                                    <Button variant="ghost" size="sm" icon="trash" onClick={() => player.clearQueue()}>
+                                        پاک‌کردن صف
+                                    </Button>
+                                ) : null}
+                            </div>
+                            {queuedBooks.length === 0 ? (
+                                <div className="audio-bookmarks__empty">
+                                    <Icon name="list" size={24} />
+                                    <p>از دکمهٔ «افزودن به صف» روی کارت‌های کتاب صوتی استفاده کنید تا پس از پایان کتاب فعلی، به‌صورت خودکار پخش شوند.</p>
+                                </div>
+                            ) : (
+                                <div className="audio-queue__list">
+                                    {queuedBooks.map((item, idx) => (
+                                        <div key={item.id} className="audio-queue-item">
+                                            <span className="audio-queue-item__num">{faNumber(idx + 1)}</span>
+                                            <button
+                                                type="button"
+                                                className="audio-queue-item__body"
+                                                onClick={() => {
+                                                    player.removeFromQueue(item.id);
+                                                    player.playBook(item);
+                                                }}
+                                            >
+                                                <strong>{item.title}</strong>
+                                                <small>
+                                                    {item.narrator || item.author || 'کتاب صوتی'}
+                                                    {item.totalDuration > 0 ? ` · ${faDuration(item.totalDuration)}` : ''}
+                                                </small>
+                                            </button>
+                                            <div className="audio-queue-item__acts">
+                                                <button
+                                                    type="button"
+                                                    disabled={idx === 0}
+                                                    title="بالا"
+                                                    onClick={() => player.moveQueueItem(idx, idx - 1)}
+                                                >
+                                                    <Icon name="arrowUp" size={13} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={idx === queuedBooks.length - 1}
+                                                    title="پایین"
+                                                    onClick={() => player.moveQueueItem(idx, idx + 1)}
+                                                >
+                                                    <Icon name="arrowDown" size={13} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    title="حذف از صف"
+                                                    onClick={() => player.removeFromQueue(item.id)}
+                                                >
+                                                    <Icon name="close" size={13} />
+                                                </button>
+                                            </div>
                                         </div>
                                     ))}
                                 </div>

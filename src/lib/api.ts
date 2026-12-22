@@ -24,6 +24,7 @@ import type {
     ChatSendResponse,
     ChatSessionPublic,
     ConfirmLibraryResult,
+    CustomShelf,
     DataLocationInfo,
     DirListingPayload,
     EmbedImagesResult,
@@ -557,7 +558,8 @@ export const api = {
 
     audiobookDelete: (id: string) => post<{ success: boolean }>('/api/audiobooks/delete', { id }),
 
-    studyStateAll: () => request<{ books: Record<string, BookStudyRecord> }>('/api/study-state'),
+    studyStateAll: () =>
+        request<{ books: Record<string, BookStudyRecord>; shelves?: CustomShelf[] }>('/api/study-state'),
 
     studyStateBook: (filename: string) =>
         request<BookStudyRecord>(`/api/study-state/book?filename=${encodeURIComponent(filename)}`),
@@ -596,6 +598,24 @@ export const api = {
             `/api/study-state/highlights?filename=${encodeURIComponent(filename)}&id=${encodeURIComponent(id)}`,
             { method: 'DELETE' }
         ),
+
+    studyCreateShelf: (name: string, color: string) =>
+        post<{ success: boolean; shelf: CustomShelf }>('/api/study-state/shelves', { name, color }),
+
+    studyUpdateShelf: (id: string, patch: { name?: string; color?: string; books?: string[] }) =>
+        request<{ success: boolean; shelf: CustomShelf }>('/api/study-state/shelves', {
+            method: 'PATCH',
+            body: JSON.stringify({ id, ...patch })
+        }),
+
+    studyDeleteShelf: (id: string) =>
+        request<{ success: boolean; shelves: CustomShelf[] }>(
+            `/api/study-state/shelves?id=${encodeURIComponent(id)}`,
+            { method: 'DELETE' }
+        ),
+
+    studyToggleBookShelf: (id: string, filename: string) =>
+        post<{ success: boolean; shelf: CustomShelf }>('/api/study-state/shelves/toggle', { id, filename }),
 
     studyExportUrl: (filename?: string) =>
         `/api/study-state/export${filename ? `?filename=${encodeURIComponent(filename)}` : ''}`

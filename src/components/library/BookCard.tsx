@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { cn, faBytes, faDate, faNumber, hashString, initials, relativeFolder } from '../../lib/format';
-import type { BookSummary } from '../../types';
+import type { BookSummary, CustomShelf } from '../../types';
 import { Icon } from '../icons';
 import { Rating } from '../ui/Controls';
 
@@ -18,13 +19,26 @@ interface BookCardProps {
     book: BookSummary;
     view: 'grid' | 'list';
     selected: boolean;
+    shelves?: CustomShelf[];
+    onToggleShelf?: (shelfId: string) => void;
     onOpen: () => void;
     onSelect: (selected: boolean) => void;
     onEdit: () => void;
     onToggleRead: () => void;
 }
 
-export function BookCard({ book, view, selected, onOpen, onSelect, onEdit, onToggleRead }: BookCardProps) {
+export function BookCard({
+    book,
+    view,
+    selected,
+    shelves,
+    onToggleShelf,
+    onOpen,
+    onSelect,
+    onEdit,
+    onToggleRead
+}: BookCardProps) {
+    const [shelfMenuOpen, setShelfMenuOpen] = useState(false);
     const meta = book.frontmatter;
     const title = meta['نام کتاب'] || book.filename;
     const cover = COVERS[hashString(title) % COVERS.length];
@@ -124,6 +138,51 @@ export function BookCard({ book, view, selected, onOpen, onSelect, onEdit, onTog
                     <button type="button" className="book-action" onClick={onEdit} title="ویرایش مشخصات">
                         <Icon name="edit" size={14} />
                     </button>
+                    {shelves && shelves.length > 0 && onToggleShelf ? (
+                        <div className="book-shelf-menu-wrap">
+                            <button
+                                type="button"
+                                className={cn(
+                                    'book-action',
+                                    shelves.some((s) => s.books.includes(book.filename)) && 'is-on'
+                                )}
+                                onClick={(event) => {
+                                    event.stopPropagation();
+                                    setShelfMenuOpen((open) => !open);
+                                }}
+                                title="افزودن به قفسهٔ سفارشی"
+                            >
+                                <Icon name="bookmark" size={14} />
+                            </button>
+                            {shelfMenuOpen ? (
+                                <div
+                                    className="book-shelf-popover"
+                                    role="menu"
+                                    onMouseLeave={() => setShelfMenuOpen(false)}
+                                >
+                                    <span className="book-shelf-popover__title">قفسه‌ها</span>
+                                    {shelves.map((shelf) => {
+                                        const inside = shelf.books.includes(book.filename);
+                                        return (
+                                            <button
+                                                key={shelf.id}
+                                                type="button"
+                                                className={cn('book-shelf-popover__item', inside && 'is-in')}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    onToggleShelf(shelf.id);
+                                                }}
+                                            >
+                                                <span className={cn('shelf-dot', `shelf-dot--${shelf.color}`)} />
+                                                <span>{shelf.name}</span>
+                                                {inside ? <Icon name="check" size={13} /> : null}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : null}
                     <button
                         type="button"
                         className={cn('book-action', read && 'is-on')}

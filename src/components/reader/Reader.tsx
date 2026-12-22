@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api';
-import { cn, faNumber } from '../../lib/format';
+import { extractHeadingsFromMarkdown, matchChapterToHeading } from '../../lib/audioMatch';
+import { cn, faNumber, formatClockTime } from '../../lib/format';
 import { buildHighlightPattern, normalizeTerm } from '../../lib/search';
 import { parseBookPages } from '../../lib/markdown';
 import type {
+    AudiobookSummary,
     BilingualDisplayMode,
     BookBookmark,
     BookHighlight,
@@ -16,6 +18,8 @@ import type {
 import { Icon } from '../icons';
 import { Button, IconButton } from '../ui/Controls';
 import { Modal } from '../ui/Modal';
+import { ReaderInlineEditor } from './ReaderInlineEditor';
+import { ReaderSplitPane, type CompanionMode } from './ReaderSplitPane';
 
 const HIGHLIGHT_COLORS: { value: HighlightColor; label: string }[] = [
     { value: 'amber', label: 'زرد کهربایی' },
@@ -67,9 +71,17 @@ interface ReaderProps {
     onEdit: () => void;
     onTranslate: () => void;
     onAssistant?: () => void;
+    libraryBooks?: BookSummary[];
+    initialCompanionBook?: string | null;
     hasLinkedAudio?: boolean;
+    linkedAudio?: AudiobookSummary | null;
     isAudioPlaying?: boolean;
+    audioTrackIndex?: number;
+    audioCurrentTime?: number;
+    audioDuration?: number;
     onToggleLinkedAudio?: () => void;
+    onAudioSeekBy?: (deltaSeconds: number) => void;
+    onOpenLinkedAudio?: () => void;
     notify: (message: string, tone?: 'success' | 'error' | 'info') => void;
 }
 
@@ -186,6 +198,348 @@ const READER_BILINGUAL_MODES: { value: BilingualDisplayMode; label: string; hint
     { value: 'original', label: 'اصلی', hint: 'نمایش فقط متن زبان اصلی' }
 ];
 
+const LARGE_BOOK_PAGE_THRESHOLD = 80;
+
+function prefersReducedMotion(): boolean {
+    if (typeof window === 'undefined' || !window.matchMedia) return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return el.isContentEditable;
+}
+
+/** Returns the last index whose offset is <= target, or -1 if none. */
+function findActiveOffsetIndex(offsets: number[], target: number): number {
+    let low = 0;
+    let high = offsets.length - 1;
+    let answer = -1;
+    while (low <= high) {
+        const mid = (low + high) >> 1;
+        if (offsets[mid] <= target) {
+            answer = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+    return answer;
+}
+
+function getRelativeTop(element: HTMLElement, container: HTMLElement): number {
+    const containerRect = container.getBoundingClientRect();
+    const elementRect = element.getBoundingClientRect();
+    return container.scrollTop + (elementRect.top - containerRect.top);
+}
+
+const TYPO_KEY = 'md-library:reader-typo';
+const READING_MODE_KEY = 'md-library:reader-mode';
+const READING_WPM = 180;
+const MAX_SEARCH_SNIPPETS = 200;
+
+interface ReaderTypography {
+    width: number;
+    lineHeight: number;
+    margin: number;
+}
+
+const DEFAULT_TYPO: ReaderTypography = {
+    width: 880,
+    lineHeight: 2.2,
+    margin: 44
+};
+
+type ReadingMode = 'scroll' | 'paged';
+
+interface ReaderSearchHit {
+    index: number;
+    pageIndex: number;
+    pageLabel: string;
+    before: string;
+    match: string;
+    after: string;
+}
+
+function loadReaderTypo(): ReaderTypography {
+    try {
+        const raw = localStorage.getItem(TYPO_KEY);
+        if (!raw) return DEFAULT_TYPO;
+        const parsed = JSON.parse(raw) as Partial<ReaderTypography>;
+        return {
+            width: Math.min(1240, Math.max(600, Number(parsed.width) || DEFAULT_TYPO.width)),
+            lineHeight: Math.min(2.8, Math.max(1.5, Number(parsed.lineHeight) || DEFAULT_TYPO.lineHeight)),
+            margin: Math.min(84, Math.max(16, Number(parsed.margin) || DEFAULT_TYPO.margin))
+        };
+    } catch {
+        return DEFAULT_TYPO;
+    }
+}
+
+function loadReadingMode(): ReadingMode {
+    try {
+        return localStorage.getItem(READING_MODE_KEY) === 'paged' ? 'paged' : 'scroll';
+    } catch {
+        return 'scroll';
+    }
+}
+
+function countWordsInHtml(html: string): number {
+    const plain = html
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&[a-z#0-9]+;/gi, ' ')
+        .trim();
+    if (!plain) return 0;
+    return plain.split(/\s+/).length;
+}
+
+function formatRemainingMinutes(words: number): string {
+    if (words <= 0) return 'پایان';
+    const minutes = Math.ceil(words / READING_WPM);
+    if (minutes <= 1) return 'حدود ۱ دقیقه';
+    if (minutes < 60) return `حدود ${faNumber(minutes)} دقیقه`;
+    const hrs = Math.floor(minutes / 60);
+    const mins = minutes % 60;
+    if (mins === 0) return `حدود ${faNumber(hrs)} ساعت`;
+    return `${faNumber(hrs)} ساعت و ${faNumber(mins)} د`;
+}
+
+function normalizeHighlightChar(ch: string, ignoreZwnj: boolean): string {
+    if (ch === 'ي' || ch === 'ى' || ch === 'ئ') return 'ی';
+    if (ch === 'ك') return 'ک';
+    if (ch === 'ة') return 'ه';
+    if (ch === 'ؤ') return 'و';
+    if (ch === 'أ' || ch === 'إ') return 'ا';
+    if (/[\u064B-\u065F\u0670\u0640]/.test(ch)) return '';
+    if (ignoreZwnj && (ch === '\u200c' || ch === '\u200d' || ch === '\u200e' || ch === '\u200f')) return '';
+    if (/\s/.test(ch) || ch === '\u00a0') return ' ';
+    return ch.toLocaleLowerCase('fa');
+}
+
+function normalizeQuoteForHighlight(raw: string, ignoreZwnj: boolean): string {
+    let out = '';
+    let lastSpace = true;
+    for (const ch of raw) {
+        const mapped = normalizeHighlightChar(ch, ignoreZwnj);
+        if (!mapped) continue;
+        if (mapped === ' ') {
+            if (!lastSpace) {
+                out += ' ';
+                lastSpace = true;
+            }
+        } else {
+            out += mapped;
+            lastSpace = false;
+        }
+    }
+    return out.trim();
+}
+
+interface TextMapEntry {
+    node: Text;
+    offset: number;
+}
+
+function buildNormalizedTextMap(scope: HTMLElement, bilingualDisplay: BilingualDisplayMode, ignoreZwnj: boolean) {
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+            const parent = (node as Text).parentElement;
+            if (!parent) return NodeFilter.FILTER_REJECT;
+            if (parent.closest('mark.reader-hl, script, style')) {
+                return NodeFilter.FILTER_REJECT;
+            }
+            if (bilingualDisplay === 'translated' && parent.closest('.bi-orig')) {
+                return NodeFilter.FILTER_REJECT;
+            }
+            if (bilingualDisplay === 'original' && parent.closest('.bi-trans')) {
+                return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+        }
+    });
+
+    let text = '';
+    const map: TextMapEntry[] = [];
+    let lastSpace = true;
+
+    while (walker.nextNode()) {
+        const node = walker.currentNode as Text;
+        const val = node.textContent || '';
+        for (let i = 0; i < val.length; i += 1) {
+            const mapped = normalizeHighlightChar(val[i], ignoreZwnj);
+            if (!mapped) continue;
+            if (mapped === ' ') {
+                if (!lastSpace) {
+                    text += ' ';
+                    map.push({ node, offset: i });
+                    lastSpace = true;
+                }
+            } else {
+                for (let k = 0; k < mapped.length; k += 1) {
+                    text += mapped[k];
+                    map.push({ node, offset: i });
+                }
+                lastSpace = false;
+            }
+        }
+    }
+    return { text, map };
+}
+
+function findQuoteRangeInMap(
+    haystack: string,
+    rawQuote: string,
+    ignoreZwnj: boolean
+): { start: number; end: number } | null {
+    const needle = normalizeQuoteForHighlight(rawQuote, ignoreZwnj);
+    if (needle.length < 2) return null;
+
+    const exactAt = haystack.indexOf(needle);
+    if (exactAt >= 0) {
+        return { start: exactAt, end: exactAt + needle.length };
+    }
+
+    // Tier 3 anchor fallback when middle of a quote was lightly edited
+    if (needle.length >= 44) {
+        const head = needle.slice(0, 22);
+        const tail = needle.slice(-22);
+        const headAt = haystack.indexOf(head);
+        if (headAt >= 0) {
+            const searchFrom = headAt + head.length;
+            const maxSpan = Math.min(haystack.length, headAt + Math.round(needle.length * 1.45) + 40);
+            const tailAt = haystack.indexOf(tail, searchFrom);
+            if (tailAt >= 0 && tailAt + tail.length <= maxSpan) {
+                return { start: headAt, end: tailAt + tail.length };
+            }
+        }
+    }
+
+    return null;
+}
+
+function applyHighlightToMap(
+    map: TextMapEntry[],
+    range: { start: number; end: number },
+    hl: BookHighlight
+): boolean {
+    if (range.start < 0 || range.end <= range.start || range.end > map.length) return false;
+    const startEntry = map[range.start];
+    const endEntry = map[range.end - 1];
+    if (!startEntry?.node.isConnected || !endEntry?.node.isConnected) return false;
+
+    const slices: { node: Text; start: number; end: number }[] = [];
+    if (startEntry.node === endEntry.node) {
+        slices.push({
+            node: startEntry.node,
+            start: startEntry.offset,
+            end: endEntry.offset + 1
+        });
+    } else {
+        const seen = new Map<Text, { start: number; end: number }>();
+        for (let i = range.start; i < range.end; i += 1) {
+            const entry = map[i];
+            const prev = seen.get(entry.node);
+            if (!prev) {
+                seen.set(entry.node, { start: entry.offset, end: entry.offset + 1 });
+            } else {
+                prev.end = Math.max(prev.end, entry.offset + 1);
+            }
+        }
+        seen.forEach((bounds, node) => {
+            if (node.isConnected && bounds.end > bounds.start) {
+                slices.push({ node, start: bounds.start, end: bounds.end });
+            }
+        });
+    }
+
+    // Wrap from last to first so earlier text offsets never shift
+    for (let i = slices.length - 1; i >= 0; i -= 1) {
+        const { node, start, end } = slices[i];
+        const value = node.textContent || '';
+        const clampedStart = Math.max(0, Math.min(value.length, start));
+        const clampedEnd = Math.max(clampedStart, Math.min(value.length, end));
+        if (clampedEnd <= clampedStart) continue;
+
+        const before = value.slice(0, clampedStart);
+        const middle = value.slice(clampedStart, clampedEnd);
+        const after = value.slice(clampedEnd);
+
+        const frag = document.createDocumentFragment();
+        if (before) frag.appendChild(document.createTextNode(before));
+        const mark = document.createElement('mark');
+        mark.className = `reader-hl reader-hl--${hl.color || 'amber'}`;
+        mark.dataset.hlId = hl.id;
+        if (hl.note.trim()) {
+            mark.dataset.hasNote = 'true';
+            mark.title = hl.note.trim();
+        }
+        mark.textContent = middle;
+        frag.appendChild(mark);
+        if (after) frag.appendChild(document.createTextNode(after));
+        node.parentNode?.replaceChild(frag, node);
+    }
+    return slices.length > 0;
+}
+
+interface BookPagesListProps {
+    pages: ReturnType<typeof parseBookPages>;
+    title: string;
+    largeBook: boolean;
+    readingMode: ReadingMode;
+    pagedIndex: number;
+}
+
+const BookPagesList = memo(function BookPagesList({
+    pages,
+    title,
+    largeBook,
+    readingMode,
+    pagedIndex
+}: BookPagesListProps) {
+    const renderedPages =
+        readingMode === 'paged' && pages.length
+            ? [pages[Math.min(pages.length - 1, Math.max(0, pagedIndex))]]
+            : pages;
+
+    return (
+        <div
+            className={cn(
+                'reader__pages',
+                largeBook && readingMode === 'scroll' && 'is-large-book',
+                readingMode === 'paged' && 'is-paged'
+            )}
+        >
+            {renderedPages.map((page) => {
+                const label = page.marker || `صفحهٔ ${faNumber(page.index + 1)}`;
+                return (
+                    <section
+                        className="book-page"
+                        key={page.index}
+                        data-index={page.index}
+                        data-label={label}
+                    >
+                        <header className="book-page__head">
+                            <span>{title}</span>
+                            <em>{label}</em>
+                        </header>
+                        <div className="book-page__body" dangerouslySetInnerHTML={{ __html: page.html }} />
+                        {page.marker ? (
+                            <footer className="book-page__foot">
+                                <Icon name="book" size={13} /> {page.marker}
+                            </footer>
+                        ) : null}
+                    </section>
+                );
+            })}
+        </div>
+    );
+});
+
 export function Reader({
     book,
     content,
@@ -210,24 +564,73 @@ export function Reader({
     onEdit,
     onTranslate,
     onAssistant,
+    libraryBooks = [],
+    initialCompanionBook = null,
     hasLinkedAudio,
+    linkedAudio,
     isAudioPlaying,
+    audioTrackIndex = 0,
+    audioCurrentTime = 0,
+    audioDuration = 0,
     onToggleLinkedAudio,
+    onAudioSeekBy,
+    onOpenLinkedAudio,
     notify
 }: ReaderProps) {
     const pages = useMemo(() => parseBookPages(content), [content]);
+    const isLargeBook = pages.length > LARGE_BOOK_PAGE_THRESHOLD;
     const hasBilingual = useMemo(() => content.includes('bi-orig'), [content]);
     const title = book.frontmatter['نام کتاب'] || book.filename;
     const meta = book.frontmatter;
     const read = meta['خوانده شده'] === true;
 
+    const pageWordStats = useMemo(() => {
+        const counts = pages.map((page) => countWordsInHtml(page.html));
+        const cumulative: number[] = [];
+        let total = 0;
+        for (const c of counts) {
+            cumulative.push(total);
+            total += c;
+        }
+        return { counts, cumulative, total };
+    }, [pages]);
+
+    const markdownHeadings = useMemo(() => extractHeadingsFromMarkdown(content), [content]);
+
     const overlayRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
+    const pagesWrapRef = useRef<HTMLDivElement>(null);
+    const tocListRef = useRef<HTMLDivElement>(null);
     const searchInputRef = useRef<HTMLInputElement>(null);
+    const progressBarRef = useRef<HTMLSpanElement>(null);
+    const navRef = useRef<HTMLDivElement>(null);
+    const navPctRef = useRef<HTMLSpanElement>(null);
+    const navPageRef = useRef<HTMLSpanElement>(null);
+    const navEtaRef = useRef<HTMLSpanElement>(null);
+    const navTopBtnRef = useRef<HTMLButtonElement>(null);
+    const navBottomBtnRef = useRef<HTMLButtonElement>(null);
+    const scrubberInputRef = useRef<HTMLInputElement>(null);
+    const scrubberLabelRef = useRef<HTMLSpanElement>(null);
+
     const marksRef = useRef<HTMLElement[]>([]);
+    const pageElsRef = useRef<HTMLElement[]>([]);
+    const pageOffsetsRef = useRef<number[]>([]);
+    const headingElsRef = useRef<HTMLElement[]>([]);
+    const headingOffsetsRef = useRef<number[]>([]);
+    const offsetsDirtyRef = useRef(true);
+    const scrollAnimRafRef = useRef(0);
+    const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const navIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const isScrubbingRef = useRef(false);
+    const restoringScrollRef = useRef(false);
+    const selPopoverOpenRef = useRef(false);
+    const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+    const pendingJumpRef = useRef<{ pageIndex: number; headingIndex?: number; searchQuery?: string } | null>(null);
+
     const scrollRef = useRef(0);
     const pageIndexRef = useRef(0);
     const progressRef = useRef(0);
+    const activeSectionRef = useRef(-1);
     const positionRestoredRef = useRef(false);
     const onSavePositionRef = useRef(onSavePosition);
     onSavePositionRef.current = onSavePosition;
@@ -245,11 +648,18 @@ export function Reader({
         const saved = Number(localStorage.getItem(FONT_KEY));
         return Number.isFinite(saved) && saved >= 70 ? saved : 100;
     });
+    const [typo, setTypo] = useState<ReaderTypography>(loadReaderTypo);
+    const [typoOpen, setTypoOpen] = useState(false);
+    const [readingMode, setReadingMode] = useState<ReadingMode>(loadReadingMode);
+    const [pagedIndex, setPagedIndex] = useState(0);
+    const [audioBarOpen, setAudioBarOpen] = useState(() => Boolean(isAudioPlaying));
     const [focusMode, setFocusMode] = useState(false);
     const [fullscreen, setFullscreen] = useState(false);
     const [searchInput, setSearchInput] = useState(initialQuery || '');
     const [searchState, setSearchState] = useState({ index: -1, total: 0 });
-    const [progress, setProgress] = useState(0);
+    const [searchHits, setSearchHits] = useState<ReaderSearchHit[]>([]);
+    const [searchHitsOpen, setSearchHitsOpen] = useState(false);
+    const [scrubberOpen, setScrubberOpen] = useState(false);
     const [bookmark, setBookmark] = useState<number | null>(() => {
         const saved = localStorage.getItem(bookmarkKey);
         return saved === null ? null : Number(saved);
@@ -257,6 +667,9 @@ export function Reader({
     const [bookmarkLabel, setBookmarkLabel] = useState('');
     const [exporting, setExporting] = useState(false);
     const [editorOpen, setEditorOpen] = useState(false);
+    const [inlineEditOpen, setInlineEditOpen] = useState(false);
+    const [splitOpen, setSplitOpen] = useState(() => Boolean(initialCompanionBook));
+    const [splitMode, setSplitMode] = useState<CompanionMode>(() => (initialCompanionBook ? 'book' : 'notes'));
     const [draft, setDraft] = useState('');
     const [savingContent, setSavingContent] = useState(false);
     const [biEditMode, setBiEditMode] = useState(false);
@@ -310,35 +723,320 @@ export function Reader({
         }
     }, [readerFontSize]);
 
+    selPopoverOpenRef.current = Boolean(selPopover);
+    activeSectionRef.current = activeSection;
+
+    const cancelScrollAnimation = useCallback(() => {
+        if (scrollAnimRafRef.current) {
+            cancelAnimationFrame(scrollAnimRafRef.current);
+            scrollAnimRafRef.current = 0;
+        }
+        if (scrollSettleTimerRef.current) {
+            clearTimeout(scrollSettleTimerRef.current);
+            scrollSettleTimerRef.current = null;
+        }
+    }, []);
+
+    const rebuildOffsetCache = useCallback(() => {
+        const container = contentRef.current;
+        if (!container) return;
+        const cTop = container.getBoundingClientRect().top;
+        const sTop = container.scrollTop;
+        pageOffsetsRef.current = pageElsRef.current.map(
+            (el) => sTop + (el.getBoundingClientRect().top - cTop)
+        );
+        headingOffsetsRef.current = headingElsRef.current.map(
+            (el) => sTop + (el.getBoundingClientRect().top - cTop)
+        );
+        offsetsDirtyRef.current = false;
+    }, []);
+
+    const updateTypo = useCallback((patch: Partial<ReaderTypography>) => {
+        setTypo((current) => {
+            const next: ReaderTypography = {
+                width: Math.min(1240, Math.max(600, patch.width ?? current.width)),
+                lineHeight: Math.min(2.8, Math.max(1.5, patch.lineHeight ?? current.lineHeight)),
+                margin: Math.min(84, Math.max(16, patch.margin ?? current.margin))
+            };
+            try {
+                localStorage.setItem(TYPO_KEY, JSON.stringify(next));
+            } catch {
+                // ignore
+            }
+            return next;
+        });
+        offsetsDirtyRef.current = true;
+    }, []);
+
+    const resetTypo = useCallback(() => {
+        setTypo(DEFAULT_TYPO);
+        try {
+            localStorage.setItem(TYPO_KEY, JSON.stringify(DEFAULT_TYPO));
+        } catch {
+            // ignore
+        }
+        offsetsDirtyRef.current = true;
+    }, []);
+
+    const switchReadingMode = useCallback(
+        (nextMode: ReadingMode) => {
+            if (nextMode === readingMode) return;
+            const currentIdx = Math.min(Math.max(0, pages.length - 1), Math.max(0, pageIndexRef.current));
+            setReadingMode(nextMode);
+            try {
+                localStorage.setItem(READING_MODE_KEY, nextMode);
+            } catch {
+                // ignore
+            }
+            if (nextMode === 'paged') {
+                setPagedIndex(currentIdx);
+                if (contentRef.current) contentRef.current.scrollTop = 0;
+            } else {
+                pendingJumpRef.current = { pageIndex: pagedIndex };
+            }
+            offsetsDirtyRef.current = true;
+        },
+        [readingMode, pages.length, pagedIndex]
+    );
+
+    const remainingWordsFor = useCallback(
+        (pageIdx: number, ratio: number) => {
+            if (!pageWordStats.total) return 0;
+            if (readingMode === 'paged') {
+                const alreadyRead = pageWordStats.cumulative[pageIdx] ?? 0;
+                return Math.max(0, pageWordStats.total - alreadyRead);
+            }
+            return Math.max(0, Math.round(pageWordStats.total * (1 - ratio)));
+        },
+        [pageWordStats, readingMode]
+    );
+
+    const syncScrollVisuals = useCallback(
+        (scrollTop: number, max: number, pageIdx: number) => {
+            const totalPages = pages.length || 1;
+            const activePageIdx = readingMode === 'paged' ? pagedIndex : pageIdx;
+            const clampedPage = Math.min(totalPages, Math.max(1, activePageIdx + 1));
+            const ratio =
+                readingMode === 'paged'
+                    ? totalPages > 1
+                        ? activePageIdx / (totalPages - 1)
+                        : 1
+                    : max > 0
+                      ? Math.min(1, Math.max(0, scrollTop / max))
+                      : 0;
+            const pct = ratio * 100;
+            progressRef.current = pct;
+
+            if (progressBarRef.current) {
+                progressBarRef.current.style.transform = `scaleX(${ratio.toFixed(5)})`;
+            }
+            const roundedPct = Math.round(pct);
+            if (navPctRef.current) {
+                navPctRef.current.textContent = `${faNumber(roundedPct)}٪`;
+            }
+            if (navPageRef.current) {
+                navPageRef.current.textContent = `${faNumber(clampedPage)} / ${faNumber(totalPages)}`;
+            }
+            const etaText = formatRemainingMinutes(remainingWordsFor(activePageIdx, ratio));
+            if (navEtaRef.current) {
+                navEtaRef.current.textContent = etaText;
+            }
+            if (navTopBtnRef.current) {
+                navTopBtnRef.current.disabled =
+                    readingMode === 'paged' ? activePageIdx <= 0 : scrollTop <= 4;
+            }
+            if (navBottomBtnRef.current) {
+                navBottomBtnRef.current.disabled =
+                    readingMode === 'paged'
+                        ? activePageIdx >= totalPages - 1
+                        : max <= 4 || scrollTop >= max - 4;
+            }
+            if (scrubberInputRef.current && !isScrubbingRef.current) {
+                scrubberInputRef.current.value = String(Math.round(ratio * 1000));
+            }
+            if (scrubberLabelRef.current && !isScrubbingRef.current) {
+                scrubberLabelRef.current.textContent = `صفحهٔ ${faNumber(clampedPage)} از ${faNumber(totalPages)} · ${faNumber(roundedPct)}٪ · ${etaText}`;
+            }
+        },
+        [pages.length, readingMode, pagedIndex, remainingWordsFor]
+    );
+
+    const smoothScrollTo = useCallback(
+        (rawTargetTop: number, options?: { instant?: boolean; duration?: number; onDone?: () => void }) => {
+            const container = contentRef.current;
+            if (!container) return;
+            cancelScrollAnimation();
+
+            const max = Math.max(0, container.scrollHeight - container.clientHeight);
+            const targetTop = Math.min(max, Math.max(0, rawTargetTop));
+            const startTop = container.scrollTop;
+            const distance = targetTop - startTop;
+
+            if (
+                options?.instant ||
+                prefersReducedMotion() ||
+                Math.abs(distance) < 4
+            ) {
+                container.scrollTop = targetTop;
+                options?.onDone?.();
+                return;
+            }
+
+            const absDist = Math.abs(distance);
+            const duration =
+                options?.duration ??
+                Math.min(460, Math.max(180, Math.round(160 + Math.sqrt(absDist) * 5.2)));
+            const startTime = performance.now();
+
+            const tick = (now: number) => {
+                const elapsed = now - startTime;
+                const t = Math.min(1, elapsed / duration);
+                // Smooth cubic ease-out for crisp, responsive feel
+                const eased = 1 - Math.pow(1 - t, 3);
+                container.scrollTop = startTop + distance * eased;
+                if (t < 1) {
+                    scrollAnimRafRef.current = requestAnimationFrame(tick);
+                } else {
+                    scrollAnimRafRef.current = 0;
+                    options?.onDone?.();
+                }
+            };
+            scrollAnimRafRef.current = requestAnimationFrame(tick);
+        },
+        [cancelScrollAnimation]
+    );
+
+    const scrollToElement = useCallback(
+        (target: HTMLElement | null, options?: { offset?: number; center?: boolean; instant?: boolean }) => {
+            const container = contentRef.current;
+            if (!target || !container) return;
+            const computeTop = () => {
+                const relTop = getRelativeTop(target, container);
+                if (options?.center) {
+                    const elHeight = target.getBoundingClientRect().height;
+                    return Math.max(0, relTop - (container.clientHeight - elHeight) / 2);
+                }
+                return Math.max(0, relTop - (options?.offset ?? 24));
+            };
+
+            const firstTarget = computeTop();
+            smoothScrollTo(firstTarget, {
+                instant: options?.instant,
+                onDone: () => {
+                    if (!isLargeBook) return;
+                    // For very large books using content-visibility: auto, re-check once after render settles.
+                    scrollSettleTimerRef.current = setTimeout(() => {
+                        scrollSettleTimerRef.current = null;
+                        if (!contentRef.current || !target.isConnected) return;
+                        const corrected = computeTop();
+                        if (Math.abs(contentRef.current.scrollTop - corrected) > 28) {
+                            contentRef.current.scrollTop = corrected;
+                            offsetsDirtyRef.current = true;
+                        }
+                    }, 90);
+                }
+            });
+        },
+        [isLargeBook, smoothScrollTo]
+    );
+
+    const flushCurrentPosition = useCallback(() => {
+        try {
+            localStorage.setItem(
+                positionKey,
+                JSON.stringify({
+                    scrollTop: Math.max(0, Math.round(scrollRef.current)),
+                    pageIndex: pageIndexRef.current,
+                    progress: Math.min(100, Math.max(0, Math.round(progressRef.current)))
+                })
+            );
+        } catch {
+            // ignore storage errors
+        }
+        onSavePositionRef.current?.(
+            {
+                scrollTop: scrollRef.current,
+                pageIndex: pageIndexRef.current,
+                progress: progressRef.current
+            },
+            true
+        );
+    }, [positionKey]);
+
     useEffect(() => {
         const previousTitle = document.title;
         document.title = `${title} — مطالعه`;
         const previousOverflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
+
+        // Focus the reading viewport so keyboard scrolling works right away.
+        const focusFrame = requestAnimationFrame(() => {
+            if (!document.activeElement || document.activeElement === document.body) {
+                contentRef.current?.focus({ preventScroll: true });
+            }
+        });
+
+        const handleVisibility = () => {
+            if (document.visibilityState === 'hidden') flushCurrentPosition();
+        };
+        window.addEventListener('pagehide', flushCurrentPosition);
+        document.addEventListener('visibilitychange', handleVisibility);
+
         return () => {
+            cancelAnimationFrame(focusFrame);
+            window.removeEventListener('pagehide', flushCurrentPosition);
+            document.removeEventListener('visibilitychange', handleVisibility);
+            cancelScrollAnimation();
+            if (navIdleTimerRef.current) clearTimeout(navIdleTimerRef.current);
             document.title = previousTitle;
             document.body.style.overflow = previousOverflow;
-            localStorage.setItem(positionKey, String(scrollRef.current));
-            onSavePositionRef.current?.(
-                {
-                    scrollTop: scrollRef.current,
-                    pageIndex: pageIndexRef.current,
-                    progress: progressRef.current
-                },
-                true
-            );
+            flushCurrentPosition();
             if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
                 ttsActiveRef.current = false;
                 window.speechSynthesis.cancel();
             }
         };
-    }, [title, positionKey]);
+    }, [title, flushCurrentPosition, cancelScrollAnimation]);
+
+    useEffect(() => {
+        if (isAudioPlaying) setAudioBarOpen(true);
+    }, [isAudioPlaying]);
+
+    useEffect(() => {
+        if (readingMode === 'paged') {
+            pageIndexRef.current = pagedIndex;
+            const container = contentRef.current;
+            if (container) {
+                container.scrollTop = 0;
+                scrollRef.current = 0;
+            }
+            syncScrollVisuals(0, 0, pagedIndex);
+            onSavePositionRef.current?.({
+                scrollTop: 0,
+                pageIndex: pagedIndex,
+                progress: progressRef.current
+            });
+        } else if (pendingJumpRef.current) {
+            const target = pendingJumpRef.current;
+            pendingJumpRef.current = null;
+            requestAnimationFrame(() => {
+                rebuildOffsetCache();
+                const pageEl = pageElsRef.current[target.pageIndex];
+                if (pageEl) {
+                    scrollToElement(pageEl, { offset: 16, instant: true });
+                }
+            });
+        }
+    }, [readingMode, pagedIndex, syncScrollVisuals, rebuildOffsetCache, scrollToElement]);
 
     useLayoutEffect(() => {
         const container = contentRef.current;
         if (!container) return;
+        const pageEls = Array.from(container.querySelectorAll<HTMLElement>('.book-page'));
         const headings = Array.from(
-            container.querySelectorAll<HTMLElement>('.book-page__body h1, .book-page__body h2, .book-page__body h3, .book-page__body h4, .book-page__body h5, .book-page__body h6')
+            container.querySelectorAll<HTMLElement>(
+                '.book-page__body h1, .book-page__body h2, .book-page__body h3, .book-page__body h4, .book-page__body h5, .book-page__body h6'
+            )
         );
         const items: TocItem[] = headings.map((heading, index) => {
             const id = `reader-sec-${index}`;
@@ -359,10 +1057,41 @@ export function Reader({
                 text: text || `بخش ${index + 1}`
             };
         });
+        pageElsRef.current = pageEls;
+        headingElsRef.current = headings;
+        offsetsDirtyRef.current = true;
+        rebuildOffsetCache();
         setToc(items);
         setCollapsed(collapseDeeperLevels(buildTocTree(items)));
         setActiveSection(-1);
-    }, [pages, bilingualDisplay]);
+        syncScrollVisuals(
+            container.scrollTop,
+            Math.max(0, container.scrollHeight - container.clientHeight),
+            pageIndexRef.current
+        );
+    }, [pages, bilingualDisplay, rebuildOffsetCache, syncScrollVisuals]);
+
+    // Invalidate cached layout offsets when text reflows (resize, zoom, split-pane, sidebar).
+    useEffect(() => {
+        const wrap = pagesWrapRef.current;
+        if (!wrap || typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(() => {
+            offsetsDirtyRef.current = true;
+            const container = contentRef.current;
+            if (!container) return;
+            syncScrollVisuals(
+                container.scrollTop,
+                Math.max(0, container.scrollHeight - container.clientHeight),
+                pageIndexRef.current
+            );
+        });
+        ro.observe(wrap);
+        return () => ro.disconnect();
+    }, [syncScrollVisuals]);
+
+    useEffect(() => {
+        offsetsDirtyRef.current = true;
+    }, [fontSize, tocOpen, splitOpen, inlineEditOpen]);
 
     useLayoutEffect(() => {
         const container = contentRef.current;
@@ -386,46 +1115,75 @@ export function Reader({
                 localTop = Number(localRaw) || 0;
             }
             const saved = serverTop > 0 ? serverTop : localTop;
-            if (container && saved > 0) container.scrollTop = saved;
-            scrollRef.current = container?.scrollTop || 0;
+            if (container && saved > 0) {
+                restoringScrollRef.current = true;
+                const max = Math.max(0, container.scrollHeight - container.clientHeight);
+                container.scrollTop = Math.min(max, Math.max(0, saved));
+                scrollRef.current = container.scrollTop;
+                rebuildOffsetCache();
+                const pageIdx = Math.max(0, findActiveOffsetIndex(pageOffsetsRef.current, container.scrollTop + 140));
+                pageIndexRef.current = pageIdx;
+                const nextActive = findActiveOffsetIndex(headingOffsetsRef.current, container.scrollTop + 100);
+                if (nextActive >= 0) setActiveSection(nextActive);
+                syncScrollVisuals(container.scrollTop, max, pageIdx);
+                requestAnimationFrame(() => {
+                    restoringScrollRef.current = false;
+                });
+            }
         });
         return () => cancelAnimationFrame(frame);
-    }, [pages, positionKey, initialTarget, initialHeadingIndex, studyRecord?.position?.scrollTop]);
+    }, [pages, positionKey, initialTarget, initialHeadingIndex, studyRecord?.position?.scrollTop, rebuildOffsetCache, syncScrollVisuals]);
 
     const updateScroll = useCallback(() => {
         const container = contentRef.current;
         if (!container) return;
-        scrollRef.current = container.scrollTop;
-        const max = container.scrollHeight - container.clientHeight;
-        const nextProgress = max > 0 ? Math.min(100, Math.max(0, (container.scrollTop / max) * 100)) : 0;
-        setProgress(nextProgress);
-        progressRef.current = nextProgress;
-        const containerTop = container.getBoundingClientRect().top;
 
-        let currentPageIdx = 0;
-        const pageEls = container.querySelectorAll<HTMLElement>('.book-page');
-        for (const el of pageEls) {
-            if (el.getBoundingClientRect().top - containerTop <= 140) {
-                currentPageIdx = Number(el.dataset.index || 0);
+        const scrollTop = container.scrollTop;
+        scrollRef.current = scrollTop;
+        const max = Math.max(0, container.scrollHeight - container.clientHeight);
+
+        if (offsetsDirtyRef.current) {
+            rebuildOffsetCache();
+        }
+
+        const pageIdx =
+            readingMode === 'paged'
+                ? pagedIndex
+                : Math.max(0, findActiveOffsetIndex(pageOffsetsRef.current, scrollTop + 140));
+        pageIndexRef.current = pageIdx;
+
+        syncScrollVisuals(scrollTop, max, pageIdx);
+
+        if (headingOffsetsRef.current.length) {
+            const current = findActiveOffsetIndex(headingOffsetsRef.current, scrollTop + 100);
+            if (current >= 0 && current !== activeSectionRef.current) {
+                activeSectionRef.current = current;
+                setActiveSection(current);
             }
         }
-        pageIndexRef.current = currentPageIdx;
 
-        let current = -1;
-        toc.forEach((item, index) => {
-            const element = document.getElementById(item.id);
-            if (element && element.getBoundingClientRect().top - containerTop <= 100) current = index;
-        });
-        setActiveSection((previous) => (current === -1 ? previous : current));
+        if (selPopoverOpenRef.current) {
+            selPopoverOpenRef.current = false;
+            setSelPopover(null);
+        }
 
-        if (container.scrollTop > 10) {
+        // Briefly highlight the floating scroll navigator while actively scrolling
+        if (navRef.current) {
+            navRef.current.classList.add('is-scrolling');
+            if (navIdleTimerRef.current) clearTimeout(navIdleTimerRef.current);
+            navIdleTimerRef.current = setTimeout(() => {
+                navRef.current?.classList.remove('is-scrolling');
+            }, 1400);
+        }
+
+        if (!restoringScrollRef.current && scrollTop > 10) {
             onSavePositionRef.current?.({
-                scrollTop: container.scrollTop,
-                pageIndex: currentPageIdx,
-                progress: nextProgress
+                scrollTop,
+                pageIndex: pageIdx,
+                progress: progressRef.current
             });
         }
-    }, [toc]);
+    }, [rebuildOffsetCache, syncScrollVisuals, readingMode, pagedIndex]);
 
     useEffect(() => {
         const container = contentRef.current;
@@ -438,12 +1196,58 @@ export function Reader({
                 updateScroll();
             });
         };
+        const stopAnim = () => {
+            cancelScrollAnimation();
+        };
         container.addEventListener('scroll', handler, { passive: true });
+        container.addEventListener('wheel', stopAnim, { passive: true });
+        container.addEventListener('touchstart', stopAnim, { passive: true });
+        container.addEventListener('pointerdown', stopAnim, { passive: true });
         return () => {
             container.removeEventListener('scroll', handler);
+            container.removeEventListener('wheel', stopAnim);
+            container.removeEventListener('touchstart', stopAnim);
+            container.removeEventListener('pointerdown', stopAnim);
             if (frame) cancelAnimationFrame(frame);
         };
-    }, [updateScroll]);
+    }, [updateScroll, cancelScrollAnimation]);
+
+    // Gently keep the active TOC row visible inside the TOC sidebar without moving the book.
+    useEffect(() => {
+        if (!tocOpen || sidebarTab !== 'toc' || activeSection < 0) return;
+        const list = tocListRef.current;
+        if (!list) return;
+        const activeRow = list.querySelector<HTMLElement>('.toc-row.is-active');
+        if (!activeRow) return;
+        const listRect = list.getBoundingClientRect();
+        const rowRect = activeRow.getBoundingClientRect();
+        if (rowRect.top < listRect.top + 8) {
+            list.scrollTop -= listRect.top + 8 - rowRect.top;
+        } else if (rowRect.bottom > listRect.bottom - 8) {
+            list.scrollTop += rowRect.bottom - (listRect.bottom - 8);
+        }
+    }, [activeSection, tocOpen, sidebarTab]);
+
+    useEffect(() => {
+        if (!scrubberOpen) {
+            isScrubbingRef.current = false;
+            return;
+        }
+        const container = contentRef.current;
+        if (container) {
+            const max = Math.max(0, container.scrollHeight - container.clientHeight);
+            syncScrollVisuals(container.scrollTop, max, pageIndexRef.current);
+        }
+        const release = () => {
+            isScrubbingRef.current = false;
+        };
+        window.addEventListener('pointerup', release);
+        window.addEventListener('pointercancel', release);
+        return () => {
+            window.removeEventListener('pointerup', release);
+            window.removeEventListener('pointercancel', release);
+        };
+    }, [scrubberOpen, syncScrollVisuals]);
 
     useEffect(() => {
         const handler = () => setFullscreen(document.fullscreenElement === overlayRef.current);
@@ -464,15 +1268,19 @@ export function Reader({
         }
         marksRef.current = [];
         setSearchState({ index: -1, total: 0 });
+        setSearchHits([]);
     }, []);
 
-    const goToMark = useCallback((index: number, marks = marksRef.current) => {
-        if (!marks.length) return;
-        const normalized = ((index % marks.length) + marks.length) % marks.length;
-        marks.forEach((mark, position) => mark.classList.toggle('is-active', position === normalized));
-        marks[normalized].scrollIntoView({ block: 'center', behavior: 'smooth' });
-        setSearchState({ index: normalized, total: marks.length });
-    }, []);
+    const goToMark = useCallback(
+        (index: number, marks = marksRef.current) => {
+            if (!marks.length) return;
+            const normalized = ((index % marks.length) + marks.length) % marks.length;
+            marks.forEach((mark, position) => mark.classList.toggle('is-active', position === normalized));
+            scrollToElement(marks[normalized], { center: true });
+            setSearchState({ index: normalized, total: marks.length });
+        },
+        [scrollToElement]
+    );
 
     const runSearch = useCallback(
         (raw: string) => {
@@ -500,6 +1308,7 @@ export function Reader({
             while (walker.nextNode()) textNodes.push(walker.currentNode as Text);
 
             const marks: HTMLElement[] = [];
+            const snippets: ReaderSearchHit[] = [];
             for (const node of textNodes) {
                 const text = node.textContent || '';
                 if (!text.trim()) continue;
@@ -508,6 +1317,10 @@ export function Reader({
                 let lastIndex = 0;
                 let matched = false;
                 let match: RegExpExecArray | null;
+                const pageEl = node.parentElement?.closest('.book-page') as HTMLElement | null;
+                const pageIdx = Number(pageEl?.dataset.index || 0);
+                const pageLabel = pageEl?.dataset.label || `صفحهٔ ${faNumber(pageIdx + 1)}`;
+
                 while ((match = pattern.exec(text))) {
                     if (!match[0].length) {
                         pattern.lastIndex += 1;
@@ -521,7 +1334,21 @@ export function Reader({
                     mark.className = 'reader-hit';
                     mark.textContent = match[0];
                     fragment.appendChild(mark);
+                    const hitIndex = marks.length;
                     marks.push(mark);
+
+                    if (snippets.length < MAX_SEARCH_SNIPPETS) {
+                        const bStart = Math.max(0, match.index - 28);
+                        const aEnd = Math.min(text.length, match.index + match[0].length + 34);
+                        snippets.push({
+                            index: hitIndex,
+                            pageIndex: pageIdx,
+                            pageLabel,
+                            before: (bStart > 0 ? '…' : '') + text.slice(bStart, match.index).replace(/\s+/g, ' '),
+                            match: match[0],
+                            after: text.slice(match.index + match[0].length, aEnd).replace(/\s+/g, ' ') + (aEnd < text.length ? '…' : '')
+                        });
+                    }
                     lastIndex = match.index + match[0].length;
                 }
                 if (!matched) continue;
@@ -530,6 +1357,7 @@ export function Reader({
             }
 
             marksRef.current = marks;
+            setSearchHits(snippets);
             if (!marks.length) {
                 setSearchState({ index: -1, total: 0 });
                 return;
@@ -546,13 +1374,37 @@ export function Reader({
     useEffect(() => {
         const timer = setTimeout(() => {
             if (searchInput.trim()) runSearch(searchInput);
-            else clearSearchMarks();
+            else {
+                clearSearchMarks();
+                setSearchHitsOpen(false);
+            }
         }, 200);
         return () => clearTimeout(timer);
-    }, [searchInput, runSearch, clearSearchMarks]);
+    }, [searchInput, runSearch, clearSearchMarks, readingMode, pagedIndex]);
 
+    const goToPagedIndex = useCallback(
+        (next: number) => {
+            if (!pages.length) return;
+            const clamped = Math.min(pages.length - 1, Math.max(0, next));
+            setPagedIndex(clamped);
+            pageIndexRef.current = clamped;
+            if (contentRef.current) contentRef.current.scrollTop = 0;
+        },
+        [pages.length]
+    );
+
+    const initialTargetAppliedRef = useRef<string | null>(null);
     useEffect(() => {
-        if (!initialTarget) return;
+        if (!initialTarget) {
+            initialTargetAppliedRef.current = null;
+            return;
+        }
+        const key = `${initialTarget.pageIndex}:${initialTarget.matchIndex}:${initialTarget.text || ''}:${initialTarget.context || ''}`;
+        if (readingMode === 'paged' && pagedIndex !== initialTarget.pageIndex && initialTargetAppliedRef.current !== key) {
+            initialTargetAppliedRef.current = key;
+            goToPagedIndex(initialTarget.pageIndex);
+            return;
+        }
         const timer = setTimeout(() => {
             const container = contentRef.current;
             if (!container) return;
@@ -599,17 +1451,12 @@ export function Reader({
             }
 
             if (!pageEl) return;
-            const containerRect = container.getBoundingClientRect();
-            const pageRect = pageEl.getBoundingClientRect();
-            container.scrollTo({
-                top: Math.max(0, container.scrollTop + pageRect.top - containerRect.top - 16),
-                behavior: 'smooth'
-            });
+            scrollToElement(pageEl, { offset: 16 });
             pageEl.classList.add('flash');
             setTimeout(() => pageEl.classList.remove('flash'), 2400);
         }, 420);
         return () => clearTimeout(timer);
-    }, [initialTarget, goToMark]);
+    }, [initialTarget, goToMark, scrollToElement, readingMode, pagedIndex, goToPagedIndex]);
 
     const tocTree = useMemo(() => buildTocTree(toc), [toc]);
 
@@ -643,21 +1490,58 @@ export function Reader({
 
     const scrollToSection = useCallback(
         (index: number) => {
-            const item = toc[index];
-            const container = contentRef.current;
-            if (!item || !container) return;
-            const target = document.getElementById(item.id);
+            if (readingMode === 'paged') {
+                const headingRef = markdownHeadings[index];
+                if (headingRef) {
+                    goToPagedIndex(headingRef.pageIndex);
+                    activeSectionRef.current = index;
+                    setActiveSection(index);
+                    requestAnimationFrame(() => {
+                        const target = document.getElementById(`reader-sec-${index}`);
+                        if (target) scrollToElement(target, { offset: 24 });
+                    });
+                    return;
+                }
+            }
+            const target = headingElsRef.current[index] || (toc[index] ? document.getElementById(toc[index].id) : null);
             if (!target) return;
-            const containerRect = container.getBoundingClientRect();
-            const targetRect = target.getBoundingClientRect();
-            container.scrollTo({
-                top: Math.max(0, container.scrollTop + targetRect.top - containerRect.top - 24),
-                behavior: 'smooth'
-            });
+            scrollToElement(target, { offset: 24 });
+            activeSectionRef.current = index;
             setActiveSection(index);
         },
-        [toc]
+        [toc, scrollToElement, readingMode, markdownHeadings, goToPagedIndex]
     );
+
+    const scrollToTop = useCallback(() => {
+        if (readingMode === 'paged') {
+            goToPagedIndex(0);
+            return;
+        }
+        smoothScrollTo(0);
+    }, [smoothScrollTo, readingMode, goToPagedIndex]);
+
+    const scrollToBottom = useCallback(() => {
+        if (readingMode === 'paged') {
+            goToPagedIndex(pages.length - 1);
+            return;
+        }
+        const container = contentRef.current;
+        if (!container) return;
+        smoothScrollTo(Math.max(0, container.scrollHeight - container.clientHeight));
+    }, [smoothScrollTo, readingMode, goToPagedIndex, pages.length]);
+
+    const syncAudioChapterToReader = useCallback(() => {
+        if (!linkedAudio) return;
+        const track = linkedAudio.tracks[audioTrackIndex] || linkedAudio.tracks[0];
+        if (!track) return;
+        const matched = matchChapterToHeading(track.title, audioTrackIndex, markdownHeadings);
+        if (matched) {
+            scrollToSection(matched.index);
+            notify(`متن به «${matched.text}» هماهنگ شد.`, 'info');
+        } else {
+            notify('فصل متناظر با این بخش صوتی در فهرست کتاب پیدا نشد.', 'info');
+        }
+    }, [linkedAudio, audioTrackIndex, markdownHeadings, scrollToSection, notify]);
 
     // Jump to synced heading index (e.g. from Audiobook chapter sync)
     useEffect(() => {
@@ -674,7 +1558,7 @@ export function Reader({
         return () => clearTimeout(timer);
     }, [initialHeadingIndex, toc, scrollToSection]);
 
-    // Paint saved highlights inside .book-page__body using TreeWalker
+    // Paint saved highlights using normalized multi-node matching (survives inline markup & light edits).
     useEffect(() => {
         const container = contentRef.current;
         if (!container) return;
@@ -693,59 +1577,39 @@ export function Reader({
         for (const hl of bookHighlights) {
             const rawQuote = (hl.quote || '').trim();
             if (rawQuote.length < 2) continue;
-            const probe = rawQuote.slice(0, 120);
-            const pageScope =
-                container.querySelector<HTMLElement>(`.book-page[data-index="${hl.pageIndex}"] .book-page__body`) ||
-                container;
 
-            const walker = document.createTreeWalker(pageScope, NodeFilter.SHOW_TEXT, {
-                acceptNode(node) {
-                    const parent = (node as Text).parentElement;
-                    if (!parent) return NodeFilter.FILTER_REJECT;
-                    if (parent.closest('mark.reader-hl, mark.reader-hit, script, style')) {
-                        return NodeFilter.FILTER_REJECT;
+            const candidateScopes: HTMLElement[] = [];
+            const exactPage = container.querySelector<HTMLElement>(
+                `.book-page[data-index="${hl.pageIndex}"] .book-page__body`
+            );
+            if (exactPage) candidateScopes.push(exactPage);
+
+            if (readingMode === 'scroll') {
+                const prevPage = container.querySelector<HTMLElement>(
+                    `.book-page[data-index="${hl.pageIndex - 1}"] .book-page__body`
+                );
+                const nextPage = container.querySelector<HTMLElement>(
+                    `.book-page[data-index="${hl.pageIndex + 1}"] .book-page__body`
+                );
+                if (prevPage) candidateScopes.push(prevPage);
+                if (nextPage) candidateScopes.push(nextPage);
+                candidateScopes.push(container);
+            }
+
+            let painted = false;
+            for (const scope of candidateScopes) {
+                for (const ignoreZwnj of [false, true]) {
+                    const { text, map } = buildNormalizedTextMap(scope, bilingualDisplay, ignoreZwnj);
+                    const matchRange = findQuoteRangeInMap(text, rawQuote, ignoreZwnj);
+                    if (matchRange && applyHighlightToMap(map, matchRange, hl)) {
+                        painted = true;
+                        break;
                     }
-                    if (bilingualDisplay === 'translated' && parent.closest('.bi-orig')) {
-                        return NodeFilter.FILTER_REJECT;
-                    }
-                    if (bilingualDisplay === 'original' && parent.closest('.bi-trans')) {
-                        return NodeFilter.FILTER_REJECT;
-                    }
-                    return NodeFilter.FILTER_ACCEPT;
                 }
-            });
-
-            const candidates: Text[] = [];
-            while (walker.nextNode()) candidates.push(walker.currentNode as Text);
-
-            const needle = probe.length > 60 ? probe.slice(0, 60) : probe;
-            for (const textNode of candidates) {
-                const value = textNode.textContent || '';
-                const at = value.indexOf(needle);
-                if (at < 0) continue;
-                const matchLen = Math.min(rawQuote.length, value.length - at);
-                if (matchLen <= 0) continue;
-
-                const before = value.slice(0, at);
-                const middle = value.slice(at, at + matchLen);
-                const after = value.slice(at + matchLen);
-                const frag = document.createDocumentFragment();
-                if (before) frag.appendChild(document.createTextNode(before));
-                const mark = document.createElement('mark');
-                mark.className = `reader-hl reader-hl--${hl.color || 'amber'}`;
-                mark.dataset.hlId = hl.id;
-                if (hl.note.trim()) {
-                    mark.dataset.hasNote = 'true';
-                    mark.title = hl.note.trim();
-                }
-                mark.textContent = middle;
-                frag.appendChild(mark);
-                if (after) frag.appendChild(document.createTextNode(after));
-                textNode.parentNode?.replaceChild(frag, textNode);
-                break;
+                if (painted) break;
             }
         }
-    }, [bookHighlights, pages, bilingualDisplay, searchState.total]);
+    }, [bookHighlights, pages, bilingualDisplay, readingMode, pagedIndex]);
 
     // Load available speechSynthesis voices for offline TTS
     useEffect(() => {
@@ -810,7 +1674,7 @@ export function Reader({
             setTtsStatus({ index: idx, total: queue.length });
             clearTtsHighlight();
             el.classList.add('is-tts-active');
-            el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            scrollToElement(el, { center: true });
 
             let spokenText = '';
             if (bilingualDisplay === 'translated') {
@@ -856,7 +1720,7 @@ export function Reader({
             setTtsPlaying(true);
             setTtsPaused(false);
         },
-        [bilingualDisplay, clearTtsHighlight, notify, stopTts, ttsRate, ttsSupported, ttsVoiceURI, ttsVoices]
+        [bilingualDisplay, clearTtsHighlight, notify, scrollToElement, stopTts, ttsRate, ttsSupported, ttsVoiceURI, ttsVoices]
     );
 
     const startOrToggleTts = () => {
@@ -1004,20 +1868,21 @@ export function Reader({
     };
 
     const jumpToPage = (pageIndex: number, scrollTop?: number) => {
+        if (readingMode === 'paged') {
+            goToPagedIndex(pageIndex);
+            return;
+        }
         const container = contentRef.current;
         if (!container) return;
         if (typeof scrollTop === 'number' && scrollTop > 0) {
-            container.scrollTo({ top: scrollTop, behavior: 'smooth' });
+            smoothScrollTo(scrollTop);
             return;
         }
-        const pageEl = container.querySelector<HTMLElement>(`.book-page[data-index="${pageIndex}"]`);
+        const pageEl =
+            pageElsRef.current[pageIndex] ||
+            container.querySelector<HTMLElement>(`.book-page[data-index="${pageIndex}"]`);
         if (pageEl) {
-            const cRect = container.getBoundingClientRect();
-            const pRect = pageEl.getBoundingClientRect();
-            container.scrollTo({
-                top: Math.max(0, container.scrollTop + pRect.top - cRect.top - 16),
-                behavior: 'smooth'
-            });
+            scrollToElement(pageEl, { offset: 16 });
             pageEl.classList.add('flash');
             setTimeout(() => pageEl.classList.remove('flash'), 2000);
         }
@@ -1058,9 +1923,14 @@ export function Reader({
     };
 
     const goToBookmark = () => {
-        const target = bookBookmarks[0]?.scrollTop ?? bookmark;
+        const latest = bookBookmarks[0];
+        if (readingMode === 'paged' && typeof latest?.pageIndex === 'number') {
+            goToPagedIndex(latest.pageIndex);
+            return;
+        }
+        const target = latest?.scrollTop ?? bookmark;
         if (target === null) return;
-        contentRef.current?.scrollTo({ top: target, behavior: 'smooth' });
+        smoothScrollTo(target);
     };
 
     const toggleRead = async () => {
@@ -1261,12 +2131,7 @@ export function Reader({
         const container = contentRef.current;
         if (!target || !container) return;
         event.preventDefault();
-        const containerRect = container.getBoundingClientRect();
-        const targetRect = target.getBoundingClientRect();
-        container.scrollTo({
-            top: Math.max(0, container.scrollTop + targetRect.top - containerRect.top - container.clientHeight / 3),
-            behavior: 'smooth'
-        });
+        scrollToElement(target, { offset: Math.round(container.clientHeight / 3) });
         target.classList.add('flash');
         setTimeout(() => target.classList.remove('flash'), 2200);
     };
@@ -1313,30 +2178,102 @@ export function Reader({
     useEffect(() => {
         const handler = (event: KeyboardEvent) => {
             if (document.querySelector('.modal-layer')) return;
-            const active = document.activeElement as HTMLElement | null;
-            const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
+            const typing = isTypingTarget(document.activeElement);
+            const container = contentRef.current;
+
             if (event.key === 'Escape') {
+                if (searchHitsOpen) {
+                    setSearchHitsOpen(false);
+                    return;
+                }
+                if (typoOpen) {
+                    setTypoOpen(false);
+                    return;
+                }
+                if (scrubberOpen) {
+                    setScrubberOpen(false);
+                    return;
+                }
                 onClose();
-            } else if (event.key === 'ArrowDown' && !typing) {
+                return;
+            }
+            if (typing || event.ctrlKey || event.metaKey) return;
+
+            if (readingMode === 'paged') {
+                if (event.key === 'ArrowLeft') {
+                    event.preventDefault();
+                    goToPagedIndex(pagedIndex + 1);
+                    return;
+                }
+                if (event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    goToPagedIndex(pagedIndex - 1);
+                    return;
+                }
+            }
+
+            if (event.altKey && event.key === 'ArrowDown') {
                 event.preventDefault();
-                if (activeSection < toc.length - 1) scrollToSection(activeSection + 1);
-            } else if (event.key === 'ArrowUp' && !typing) {
+                if (toc.length) {
+                    const next = activeSectionRef.current < 0 ? 0 : Math.min(toc.length - 1, activeSectionRef.current + 1);
+                    scrollToSection(next);
+                }
+            } else if (event.altKey && event.key === 'ArrowUp') {
                 event.preventDefault();
-                if (activeSection > 0) scrollToSection(activeSection - 1);
-            } else if (event.key === '/' && !typing) {
+                if (activeSectionRef.current > 0) scrollToSection(activeSectionRef.current - 1);
+                else scrollToTop();
+            } else if (event.key === 'ArrowDown' && container) {
+                event.preventDefault();
+                smoothScrollTo(container.scrollTop + 110, { duration: 180 });
+            } else if (event.key === 'ArrowUp' && container) {
+                event.preventDefault();
+                smoothScrollTo(container.scrollTop - 110, { duration: 180 });
+            } else if (event.key === 'PageDown' && container) {
+                event.preventDefault();
+                if (readingMode === 'paged') goToPagedIndex(pagedIndex + 1);
+                else smoothScrollTo(container.scrollTop + container.clientHeight * 0.84, { duration: 240 });
+            } else if (event.key === 'PageUp' && container) {
+                event.preventDefault();
+                if (readingMode === 'paged') goToPagedIndex(pagedIndex - 1);
+                else smoothScrollTo(container.scrollTop - container.clientHeight * 0.84, { duration: 240 });
+            } else if (event.key === ' ' && container && document.activeElement?.tagName !== 'BUTTON') {
+                event.preventDefault();
+                const dir = event.shiftKey ? -1 : 1;
+                if (readingMode === 'paged') goToPagedIndex(pagedIndex + dir);
+                else smoothScrollTo(container.scrollTop + dir * container.clientHeight * 0.84, { duration: 240 });
+            } else if (event.key === 'Home' && container) {
+                event.preventDefault();
+                scrollToTop();
+            } else if (event.key === 'End' && container) {
+                event.preventDefault();
+                scrollToBottom();
+            } else if (event.key === '/') {
                 event.preventDefault();
                 searchInputRef.current?.focus();
-            } else if (event.key.toLowerCase() === 'f' && !typing) {
+            } else if (event.key.toLowerCase() === 'f') {
                 event.preventDefault();
                 void toggleFullscreen();
-            } else if (event.key.toLowerCase() === 'b' && !typing) {
+            } else if (event.key.toLowerCase() === 'b') {
                 event.preventDefault();
-                saveBookmark();
+                void saveBookmark();
             }
         };
         window.addEventListener('keydown', handler);
         return () => window.removeEventListener('keydown', handler);
-    }, [activeSection, toc.length, onClose, scrollToSection, fontSize]);
+    }, [
+        toc.length,
+        scrubberOpen,
+        typoOpen,
+        searchHitsOpen,
+        readingMode,
+        pagedIndex,
+        goToPagedIndex,
+        onClose,
+        scrollToSection,
+        scrollToTop,
+        scrollToBottom,
+        smoothScrollTo
+    ]);
 
     const exportBook = async (format: ExportFormat) => {
         if (exporting) return;
@@ -1401,8 +2338,8 @@ export function Reader({
             role="document"
             aria-label={`مطالعهٔ ${title}`}
         >
-            <div className="reader__progress">
-                <span style={{ width: `${progress}%` }} />
+            <div className="reader__progress" aria-hidden="true">
+                <span ref={progressBarRef} />
             </div>
 
             <header className="reader__bar">
@@ -1435,9 +2372,16 @@ export function Reader({
                         {hasLinkedAudio && onToggleLinkedAudio ? (
                             <IconButton
                                 icon="headphones"
-                                label={isAudioPlaying ? 'توقف کتاب صوتی همراه' : 'پخش کتاب صوتی همراه'}
-                                active={isAudioPlaying}
-                                onClick={onToggleLinkedAudio}
+                                label={audioBarOpen ? 'بستن نوار کتاب صوتی همراه' : 'نمایش کتاب صوتی همراه'}
+                                active={audioBarOpen || isAudioPlaying}
+                                onClick={() => {
+                                    if (!audioBarOpen) {
+                                        setAudioBarOpen(true);
+                                        if (!isAudioPlaying) onToggleLinkedAudio();
+                                    } else {
+                                        setAudioBarOpen(false);
+                                    }
+                                }}
                             />
                         ) : null}
                         {ttsSupported ? (
@@ -1535,6 +2479,24 @@ export function Reader({
                         <button type="button" className="reader__type" onClick={() => changeFont(10)} title="بزرگ‌تر">
                             A+
                         </button>
+                        <button
+                            type="button"
+                            className={cn('reader__type reader__type--tune', typoOpen && 'is-active')}
+                            onClick={() => setTypoOpen((v) => !v)}
+                            title="تنظیمات چیدمان و حالت ورق‌زدن"
+                            aria-expanded={typoOpen}
+                        >
+                            <Icon name="settings" size={14} />
+                        </button>
+                        <button
+                            type="button"
+                            className={cn('reader__type reader__type--mode', readingMode === 'paged' && 'is-active')}
+                            onClick={() => switchReadingMode(readingMode === 'paged' ? 'scroll' : 'paged')}
+                            title={readingMode === 'paged' ? 'تغییر به اسکرول پیوسته' : 'تغییر به حالت صفحه‌ای (ورق‌زدن افقی)'}
+                            aria-pressed={readingMode === 'paged'}
+                        >
+                            <Icon name={readingMode === 'paged' ? 'layers' : 'book'} size={14} />
+                        </button>
                     </div>
 
                     <span className="reader__divider" />
@@ -1542,13 +2504,21 @@ export function Reader({
                     <div className="reader__group">
                         <IconButton
                             icon="arrowUp"
-                            label="بخش قبلی"
-                            onClick={() => scrollToSection(Math.max(0, activeSection - 1))}
+                            label="بخش قبلی (Alt+↑)"
+                            disabled={!toc.length && activeSection <= 0}
+                            onClick={() => {
+                                if (activeSection > 0) scrollToSection(activeSection - 1);
+                                else scrollToTop();
+                            }}
                         />
                         <IconButton
                             icon="arrowDown"
-                            label="بخش بعدی"
-                            onClick={() => scrollToSection(Math.min(toc.length - 1, activeSection + 1))}
+                            label="بخش بعدی (Alt+↓)"
+                            disabled={!toc.length || activeSection >= toc.length - 1}
+                            onClick={() => {
+                                const next = activeSection < 0 ? 0 : Math.min(toc.length - 1, activeSection + 1);
+                                scrollToSection(next);
+                            }}
                         />
                     </div>
 
@@ -1558,16 +2528,27 @@ export function Reader({
                             ref={searchInputRef}
                             value={searchInput}
                             onChange={(event) => setSearchInput(event.target.value)}
+                            onFocus={() => {
+                                if (searchHits.length) setSearchHitsOpen(true);
+                            }}
                             placeholder="جست‌وجو در کتاب"
                             aria-label="جست‌وجو در متن کتاب"
                         />
-                        <span className="reader__search-count">
-                            {searchState.total
-                                ? `${faNumber(searchState.index + 1)} / ${faNumber(searchState.total)}`
-                                : searchInput
-                                    ? 'یافت نشد'
-                                    : ''}
-                        </span>
+                        {searchState.total > 0 ? (
+                            <button
+                                type="button"
+                                className={cn('reader__search-count-btn', searchHitsOpen && 'is-open')}
+                                onClick={() => setSearchHitsOpen((v) => !v)}
+                                title="نمایش فهرست نتایج جست‌وجو"
+                                aria-expanded={searchHitsOpen}
+                            >
+                                {faNumber(searchState.index + 1)} / {faNumber(searchState.total)}
+                            </button>
+                        ) : (
+                            <span className="reader__search-count">
+                                {searchInput ? 'یافت نشد' : ''}
+                            </span>
+                        )}
                         <IconButton
                             icon="arrowUp"
                             label="نتیجهٔ قبلی"
@@ -1582,6 +2563,48 @@ export function Reader({
                             onClick={() => goToMark(searchState.index + 1)}
                             disabled={!searchState.total}
                         />
+
+                        {searchHitsOpen && searchHits.length > 0 ? (
+                            <div className="reader-search-hits" role="listbox" aria-label="نتایج جست‌وجو در کتاب">
+                                <div className="reader-search-hits__head">
+                                    <span>
+                                        {faNumber(searchState.total)} نتیجه
+                                        {searchState.total > MAX_SEARCH_SNIPPETS
+                                            ? ` (نمایش ${faNumber(MAX_SEARCH_SNIPPETS)} مورد اول)`
+                                            : ''}
+                                        {readingMode === 'paged' ? ' · صفحهٔ فعلی' : ''}
+                                    </span>
+                                    <button type="button" onClick={() => setSearchHitsOpen(false)} aria-label="بستن فهرست نتایج">
+                                        <Icon name="close" size={13} />
+                                    </button>
+                                </div>
+                                <div className="reader-search-hits__list">
+                                    {searchHits.map((hit) => (
+                                        <button
+                                            key={hit.index}
+                                            type="button"
+                                            role="option"
+                                            aria-selected={hit.index === searchState.index}
+                                            className={cn(
+                                                'reader-search-hit',
+                                                hit.index === searchState.index && 'is-active'
+                                            )}
+                                            onClick={() => {
+                                                goToMark(hit.index);
+                                                if (window.innerWidth <= 720) setSearchHitsOpen(false);
+                                            }}
+                                        >
+                                            <span className="reader-search-hit__page">{hit.pageLabel}</span>
+                                            <span className="reader-search-hit__text">
+                                                {hit.before}
+                                                <mark>{hit.match}</mark>
+                                                {hit.after}
+                                            </span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        ) : null}
                     </div>
 
                     <span className="reader__divider" />
@@ -1609,6 +2632,18 @@ export function Reader({
                             onClick={goToBookmark}
                         />
                         <IconButton
+                            icon="edit"
+                            label="ویرایش سریع متن (درون کتاب‌خوان)"
+                            active={inlineEditOpen}
+                            onClick={() => setInlineEditOpen((value) => !value)}
+                        />
+                        <IconButton
+                            icon="layers"
+                            label="نمای دوتایی (یادداشت یا کتاب دیگر کنار متن)"
+                            active={splitOpen}
+                            onClick={() => setSplitOpen((value) => !value)}
+                        />
+                        <IconButton
                             icon="eye"
                             label="حالت تمرکز"
                             active={focusMode}
@@ -1628,6 +2663,137 @@ export function Reader({
                 <button type="button" className="reader__focus-exit" onClick={() => setFocusMode(false)} title="نمایش نوار ابزار">
                     <Icon name="menu" size={18} />
                 </button>
+            ) : null}
+
+            {typoOpen ? (
+                <div className="reader-typo-popover" role="dialog" aria-label="تنظیمات خوانش و صفحه‌بندی">
+                    <div className="reader-typo-popover__head">
+                        <strong>تنظیمات خوانش</strong>
+                        <div className="reader-typo-popover__head-acts">
+                            <button type="button" className="reader-typo-reset" onClick={resetTypo}>
+                                بازنشانی
+                            </button>
+                            <IconButton icon="close" size={14} label="بستن" onClick={() => setTypoOpen(false)} />
+                        </div>
+                    </div>
+                    <div className="reader-typo-mode">
+                        <button
+                            type="button"
+                            className={cn(readingMode === 'scroll' && 'is-active')}
+                            onClick={() => switchReadingMode('scroll')}
+                        >
+                            اسکرول پیوسته
+                        </button>
+                        <button
+                            type="button"
+                            className={cn(readingMode === 'paged' && 'is-active')}
+                            onClick={() => switchReadingMode('paged')}
+                        >
+                            ورق‌زدن صفحه‌ای
+                        </button>
+                    </div>
+                    <label className="reader-typo-row">
+                        <span>عرض متن</span>
+                        <em>{faNumber(typo.width)}px</em>
+                        <input
+                            type="range"
+                            min={600}
+                            max={1240}
+                            step={20}
+                            value={typo.width}
+                            onChange={(e) => updateTypo({ width: Number(e.target.value) })}
+                        />
+                    </label>
+                    <label className="reader-typo-row">
+                        <span>فاصلهٔ خطوط</span>
+                        <em>{faNumber(Number(typo.lineHeight.toFixed(1)))}</em>
+                        <input
+                            type="range"
+                            min={1.5}
+                            max={2.8}
+                            step={0.1}
+                            value={typo.lineHeight}
+                            onChange={(e) => updateTypo({ lineHeight: Number(e.target.value) })}
+                        />
+                    </label>
+                    <label className="reader-typo-row">
+                        <span>حاشیهٔ صفحه</span>
+                        <em>{faNumber(typo.margin)}px</em>
+                        <input
+                            type="range"
+                            min={16}
+                            max={84}
+                            step={4}
+                            value={typo.margin}
+                            onChange={(e) => updateTypo({ margin: Number(e.target.value) })}
+                        />
+                    </label>
+                </div>
+            ) : null}
+
+            {audioBarOpen && linkedAudio ? (
+                <div className="reader-audio-bar" role="region" aria-label="همگام‌سازی کتاب صوتی همراه">
+                    <div className="reader-audio-bar__main">
+                        <button
+                            type="button"
+                            className="reader-audio-bar__play"
+                            onClick={onToggleLinkedAudio}
+                            title={isAudioPlaying ? 'توقف' : 'پخش'}
+                        >
+                            <Icon name={isAudioPlaying ? 'pause' : 'play'} size={13} />
+                        </button>
+                        {onAudioSeekBy ? (
+                            <>
+                                <button
+                                    type="button"
+                                    className="reader-audio-bar__skip"
+                                    onClick={() => onAudioSeekBy(-15)}
+                                    title="۱۵ ثانیه عقب"
+                                >
+                                    −۱۵
+                                </button>
+                                <button
+                                    type="button"
+                                    className="reader-audio-bar__skip"
+                                    onClick={() => onAudioSeekBy(15)}
+                                    title="۱۵ ثانیه جلو"
+                                >
+                                    +۱۵
+                                </button>
+                            </>
+                        ) : null}
+                        <div className="reader-audio-bar__info">
+                            <strong>{linkedAudio.tracks[audioTrackIndex]?.title || linkedAudio.title}</strong>
+                            <small dir="ltr">
+                                {formatClockTime(audioCurrentTime)}
+                                {audioDuration > 0 ? ` / ${formatClockTime(audioDuration)}` : ''}
+                            </small>
+                        </div>
+                    </div>
+                    <div className="reader-audio-bar__acts">
+                        <button
+                            type="button"
+                            className="reader-audio-bar__sync"
+                            onClick={syncAudioChapterToReader}
+                            title="پرش متن به فصل متناظر صوتی"
+                        >
+                            <Icon name="link" size={13} />
+                            <span>هماهنگی متن</span>
+                        </button>
+                        {onOpenLinkedAudio ? (
+                            <button
+                                type="button"
+                                className="reader-audio-bar__sync"
+                                onClick={onOpenLinkedAudio}
+                                title="باز کردن پخش‌کنندهٔ کامل کتاب صوتی"
+                            >
+                                <Icon name="headphones" size={13} />
+                                <span>پخش‌کننده</span>
+                            </button>
+                        ) : null}
+                        <IconButton icon="close" size={14} label="بستن نوار صوتی" onClick={() => setAudioBarOpen(false)} />
+                    </div>
+                </div>
             ) : null}
 
             {ttsOpen && ttsSupported ? (
@@ -1716,7 +2882,13 @@ export function Reader({
                 </div>
             ) : null}
 
-            <div className="reader__body">
+            <div
+                className={cn(
+                    'reader__body',
+                    inlineEditOpen && 'is-inline-editing',
+                    splitOpen && !inlineEditOpen && 'is-split'
+                )}
+            >
                 <aside className={cn('reader__toc', !tocOpen && 'is-collapsed')} aria-label="پنل کناری کتاب">
                     <div className="reader__sidebar-tabs" role="tablist">
                         <button
@@ -1767,7 +2939,7 @@ export function Reader({
                                     <IconButton icon="close" label="بستن پنل" size={15} onClick={() => setTocOpen(false)} />
                                 </div>
                             </div>
-                            <div className="reader__toc-list">
+                            <div className="reader__toc-list" ref={tocListRef}>
                                 {toc.length ? (
                                     <TocBranch
                                         nodes={tocTree}
@@ -1904,50 +3076,255 @@ export function Reader({
                     )}
                 </aside>
 
-                <div
-                    className="reader__scroll"
-                    ref={contentRef}
-                    onScroll={() => updateScroll()}
-                    onMouseUp={handleTextSelection}
-                    onKeyUp={handleTextSelection}
-                    onClick={handleContentClick}
-                    style={{ ['--reader-font' as string]: `${fontSize}%` }}
-                >
-                    <div className="reader__pages">
-                        {pages.map((page) => {
-                            const label = page.marker || `صفحهٔ ${faNumber(page.index + 1)}`;
-                            return (
-                                <section
-                                    className="book-page"
-                                    key={page.index}
-                                    data-index={page.index}
-                                    data-label={label}
+                <div className="reader__stage">
+                    <div
+                        className={cn('reader__scroll', readingMode === 'paged' && 'is-paged')}
+                        ref={contentRef}
+                        tabIndex={-1}
+                        onMouseUp={handleTextSelection}
+                        onKeyUp={handleTextSelection}
+                        onClick={handleContentClick}
+                        onTouchStart={(e) => {
+                            if (readingMode !== 'paged' || e.touches.length !== 1) return;
+                            const t = e.touches[0];
+                            swipeStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+                        }}
+                        onTouchEnd={(e) => {
+                            if (readingMode !== 'paged' || !swipeStartRef.current || e.changedTouches.length !== 1) return;
+                            const start = swipeStartRef.current;
+                            swipeStartRef.current = null;
+                            const t = e.changedTouches[0];
+                            const dx = t.clientX - start.x;
+                            const dy = t.clientY - start.y;
+                            if (Date.now() - start.time > 600) return;
+                            if (Math.abs(dx) < 55 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+                            // RTL swipe: swiping right goes to the next page, swiping left returns to the previous page
+                            if (dx > 0) goToPagedIndex(pagedIndex + 1);
+                            else goToPagedIndex(pagedIndex - 1);
+                        }}
+                        style={{
+                            ['--reader-font' as string]: `${fontSize}%`,
+                            ['--reader-width' as string]: `${typo.width}px`,
+                            ['--reader-line-height' as string]: `${typo.lineHeight}`,
+                            ['--reader-margin' as string]: `${typo.margin}px`
+                        }}
+                    >
+                        <div ref={pagesWrapRef}>
+                            <BookPagesList
+                                pages={pages}
+                                title={title}
+                                largeBook={isLargeBook}
+                                readingMode={readingMode}
+                                pagedIndex={pagedIndex}
+                            />
+                        </div>
+                        {readingMode === 'paged' && pages.length > 1 ? (
+                            <div className="reader-paged-controls" aria-label="ورق‌زدن صفحات کتاب">
+                                <button
+                                    type="button"
+                                    className="reader-paged-btn"
+                                    disabled={pagedIndex <= 0}
+                                    onClick={() => goToPagedIndex(pagedIndex - 1)}
                                 >
-                                    <header className="book-page__head">
-                                        <span>{title}</span>
-                                        <em>{label}</em>
-                                    </header>
-                                    <div className="book-page__body" dangerouslySetInnerHTML={{ __html: page.html }} />
-                                    {page.marker ? (
-                                        <footer className="book-page__foot">
-                                            <Icon name="book" size={13} /> {page.marker}
-                                        </footer>
+                                    <Icon name="arrowUp" size={14} /> صفحهٔ قبلی
+                                </button>
+                                <span>
+                                    صفحهٔ {faNumber(pagedIndex + 1)} از {faNumber(pages.length)}
+                                </span>
+                                <button
+                                    type="button"
+                                    className="reader-paged-btn"
+                                    disabled={pagedIndex >= pages.length - 1}
+                                    onClick={() => goToPagedIndex(pagedIndex + 1)}
+                                >
+                                    صفحهٔ بعدی <Icon name="arrowDown" size={14} />
+                                </button>
+                            </div>
+                        ) : null}
+                        {readingMode === 'scroll' || pagedIndex >= pages.length - 1 ? (
+                            <div className="reader__end">
+                                <span className="reader__end-mark">
+                                    <Icon name="books" size={20} />
+                                </span>
+                                <strong>پایان کتاب</strong>
+                                <p>امید است این مطالعه برایتان سودمند بوده باشد.</p>
+                                <div className="reader__end-actions">
+                                    <button type="button" onClick={scrollToTop}>
+                                        بازگشت به ابتدای کتاب
+                                    </button>
+                                    <button type="button" onClick={onClose}>
+                                        بازگشت به کتابخانه
+                                    </button>
+                                </div>
+                            </div>
+                        ) : null}
+                    </div>
+
+                    {!inlineEditOpen ? (
+                        <div className={cn('reader-scroll-nav', scrubberOpen && 'is-open')} ref={navRef} aria-label="ناوبری سریع در کتاب">
+                            {scrubberOpen ? (
+                                <div className="reader-scroll-nav__scrubber">
+                                    <div className="reader-scroll-nav__scrubber-meta">
+                                        <span ref={scrubberLabelRef}>
+                                            صفحهٔ {faNumber(1)} از {faNumber(pages.length || 1)} · ۰٪
+                                        </span>
+                                        <button
+                                            type="button"
+                                            className="reader-scroll-nav__close"
+                                            onClick={() => setScrubberOpen(false)}
+                                            aria-label="بستن نوار پرش سریع"
+                                        >
+                                            <Icon name="close" size={13} />
+                                        </button>
+                                    </div>
+                                    {activeSection >= 0 && toc[activeSection] ? (
+                                        <div className="reader-scroll-nav__chapter" title={toc[activeSection].text}>
+                                            <Icon name="list" size={12} />
+                                            <span>{toc[activeSection].text}</span>
+                                        </div>
                                     ) : null}
-                                </section>
-                            );
-                        })}
-                    </div>
-                    <div className="reader__end">
-                        <span className="reader__end-mark">
-                            <Icon name="books" size={20} />
-                        </span>
-                        <strong>پایان کتاب</strong>
-                        <p>امید است این مطالعه برایتان سودمند بوده باشد.</p>
-                        <button type="button" onClick={onClose}>
-                            بازگشت به کتابخانه
-                        </button>
-                    </div>
+                                    <input
+                                        ref={scrubberInputRef}
+                                        type="range"
+                                        min={0}
+                                        max={1000}
+                                        defaultValue={0}
+                                        aria-label="جابه‌جایی سریع در کتاب"
+                                        onPointerDown={() => {
+                                            isScrubbingRef.current = true;
+                                            cancelScrollAnimation();
+                                        }}
+                                        onPointerUp={() => {
+                                            isScrubbingRef.current = false;
+                                        }}
+                                        onPointerCancel={() => {
+                                            isScrubbingRef.current = false;
+                                        }}
+                                        onChange={(e) => {
+                                            const ratio = Number(e.target.value) / 1000;
+                                            if (readingMode === 'paged') {
+                                                const nextIdx = Math.min(
+                                                    Math.max(0, pages.length - 1),
+                                                    Math.round(ratio * Math.max(0, pages.length - 1))
+                                                );
+                                                goToPagedIndex(nextIdx);
+                                                if (scrubberLabelRef.current) {
+                                                    const eta = formatRemainingMinutes(remainingWordsFor(nextIdx, ratio));
+                                                    scrubberLabelRef.current.textContent = `صفحهٔ ${faNumber(nextIdx + 1)} از ${faNumber(pages.length || 1)} · ${faNumber(Math.round(ratio * 100))}٪ · ${eta}`;
+                                                }
+                                                return;
+                                            }
+                                            const container = contentRef.current;
+                                            if (!container) return;
+                                            const max = Math.max(0, container.scrollHeight - container.clientHeight);
+                                            container.scrollTop = max * ratio;
+                                            if (scrubberLabelRef.current) {
+                                                const totalPages = pages.length || 1;
+                                                const approxIdx = Math.max(
+                                                    0,
+                                                    findActiveOffsetIndex(pageOffsetsRef.current, container.scrollTop + 140)
+                                                );
+                                                const eta = formatRemainingMinutes(remainingWordsFor(approxIdx, ratio));
+                                                scrubberLabelRef.current.textContent = `صفحهٔ ${faNumber(Math.min(totalPages, approxIdx + 1))} از ${faNumber(totalPages)} · ${faNumber(Math.round(ratio * 100))}٪ · ${eta}`;
+                                            }
+                                        }}
+                                    />
+                                </div>
+                            ) : null}
+
+                            <div className="reader-scroll-nav__bar">
+                                <button
+                                    ref={navTopBtnRef}
+                                    type="button"
+                                    className="reader-scroll-nav__btn"
+                                    title={readingMode === 'paged' ? 'صفحهٔ قبلی (→)' : 'رفتن به ابتدای کتاب (Home)'}
+                                    aria-label={readingMode === 'paged' ? 'صفحهٔ قبلی' : 'رفتن به ابتدای کتاب'}
+                                    onClick={() => (readingMode === 'paged' ? goToPagedIndex(pagedIndex - 1) : scrollToTop())}
+                                >
+                                    <Icon name="arrowUp" size={15} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="reader-scroll-nav__status"
+                                    title="پرش سریع، فصل فعلی و زمان باقی‌مانده"
+                                    aria-expanded={scrubberOpen}
+                                    onClick={() => setScrubberOpen((v) => !v)}
+                                >
+                                    <span ref={navPageRef}>۱ / {faNumber(pages.length || 1)}</span>
+                                    <span className="reader-scroll-nav__dot" aria-hidden="true">·</span>
+                                    <span ref={navPctRef}>۰٪</span>
+                                    <span className="reader-scroll-nav__dot reader-scroll-nav__eta-wrap" aria-hidden="true">·</span>
+                                    <span ref={navEtaRef} className="reader-scroll-nav__eta-wrap">
+                                        {formatRemainingMinutes(pageWordStats.total)}
+                                    </span>
+                                </button>
+                                <button
+                                    ref={navBottomBtnRef}
+                                    type="button"
+                                    className="reader-scroll-nav__btn"
+                                    title={readingMode === 'paged' ? 'صفحهٔ بعدی (←)' : 'رفتن به پایان کتاب (End)'}
+                                    aria-label={readingMode === 'paged' ? 'صفحهٔ بعدی' : 'رفتن به پایان کتاب'}
+                                    onClick={() => (readingMode === 'paged' ? goToPagedIndex(pagedIndex + 1) : scrollToBottom())}
+                                >
+                                    <Icon name="arrowDown" size={15} />
+                                </button>
+                            </div>
+                        </div>
+                    ) : null}
                 </div>
+                {inlineEditOpen ? (
+                    <ReaderInlineEditor
+                        initialContent={content}
+                        saving={savingContent}
+                        onSave={async (nextContent) => {
+                            setSavingContent(true);
+                            try {
+                                await onSaveContent(nextContent);
+                                notify('تغییرات متن ذخیره و به‌روزرسانی شد.', 'success');
+                            } catch (error) {
+                                notify(error instanceof Error ? error.message : 'ذخیرهٔ متن کتاب انجام نشد.', 'error');
+                                throw error;
+                            } finally {
+                                setSavingContent(false);
+                            }
+                        }}
+                        onClose={() => setInlineEditOpen(false)}
+                    />
+                ) : null}
+                {splitOpen && !inlineEditOpen ? (
+                    <ReaderSplitPane
+                        mode={splitMode}
+                        onModeChange={setSplitMode}
+                        currentBook={book}
+                        currentPages={pages}
+                        libraryBooks={libraryBooks}
+                        initialCompanionBook={initialCompanionBook}
+                        highlights={bookHighlights}
+                        onJumpToPage={(idx) => jumpToPage(idx)}
+                        onAddQuickNote={
+                            onAddHighlight
+                                ? async (noteText) => {
+                                      const pageEl = contentRef.current?.querySelector<HTMLElement>(
+                                          `.book-page[data-index="${pageIndexRef.current}"]`
+                                      );
+                                      const pageLabel =
+                                          pageEl?.dataset.label || `صفحهٔ ${faNumber(pageIndexRef.current + 1)}`;
+                                      await onAddHighlight({
+                                          quote: `یادداشت صفحه (${pageLabel})`,
+                                          note: noteText,
+                                          color: 'sky',
+                                          pageIndex: pageIndexRef.current,
+                                          pageLabel
+                                      });
+                                      notify('یادداشت سریع ثبت شد.', 'success');
+                                  }
+                                : undefined
+                        }
+                        onUpdateHighlight={onUpdateHighlight}
+                        onDeleteHighlight={onDeleteHighlight}
+                        onClose={() => setSplitOpen(false)}
+                    />
+                ) : null}
             </div>
 
             <Modal

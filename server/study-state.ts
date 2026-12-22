@@ -34,6 +34,15 @@ export interface BookHighlight {
     updatedAt: string;
 }
 
+export interface CustomShelf {
+    id: string;
+    name: string;
+    color: HighlightColor;
+    books: string[];
+    createdAt: string;
+    updatedAt: string;
+}
+
 export interface BookStudyRecord {
     filename: string;
     position: BookPosition | null;
@@ -45,10 +54,11 @@ export interface BookStudyRecord {
 interface StudyStoreShape {
     version: number;
     books: Record<string, BookStudyRecord>;
+    shelves: CustomShelf[];
 }
 
 const STUDY_FILE = path.join(STORAGE_DIR, 'study-state.json');
-const STORE_VERSION = 1;
+const STORE_VERSION = 2;
 const VALID_COLORS = new Set<HighlightColor>(['amber', 'emerald', 'sky', 'rose']);
 
 let cachedStore: StudyStoreShape | null = null;
@@ -110,11 +120,31 @@ function sanitizePosition(raw: unknown): BookPosition | null {
     return { scrollTop, pageIndex, progress, updatedAt };
 }
 
+function sanitizeShelf(raw: unknown): CustomShelf | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const item = raw as Record<string, unknown>;
+    const name = String(item.name || '').trim().slice(0, 80);
+    if (!name) return null;
+    const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : crypto.randomUUID();
+    const color = sanitizeColor(item.color);
+    const books = Array.isArray(item.books)
+        ? [...new Set(item.books.map(normalizeFilename).filter(Boolean))]
+        : [];
+    const now = new Date().toISOString();
+    const createdAt = typeof item.createdAt === 'string' ? item.createdAt : now;
+    const updatedAt = typeof item.updatedAt === 'string' ? item.updatedAt : createdAt;
+    return { id, name, color, books, createdAt, updatedAt };
+}
+
 async function loadStore(): Promise<StudyStoreShape> {
     if (cachedStore) return cachedStore;
     try {
         const raw = await fs.promises.readFile(STUDY_FILE, 'utf8');
-        const parsed = JSON.parse(raw) as { version?: number; books?: Record<string, unknown> };
+        const parsed = JSON.parse(raw) as {
+            version?: number;
+            books?: Record<string, unknown>;
+            shelves?: unknown[];
+        };
         const books: Record<string, BookStudyRecord> = {};
         if (parsed && parsed.books && typeof parsed.books === 'object') {
             for (const [key, value] of Object.entries(parsed.books)) {
@@ -135,9 +165,12 @@ async function loadStore(): Promise<StudyStoreShape> {
                 };
             }
         }
-        cachedStore = { version: STORE_VERSION, books };
+        const shelves = Array.isArray(parsed?.shelves)
+            ? parsed.shelves.map(sanitizeShelf).filter((s): s is CustomShelf => Boolean(s))
+            : [];
+        cachedStore = { version: STORE_VERSION, books, shelves };
     } catch {
-        cachedStore = { version: STORE_VERSION, books: {} };
+        cachedStore = { version: STORE_VERSION, books: {}, shelves: [] };
     }
     return cachedStore;
 }
@@ -180,9 +213,81 @@ async function reconcileMovedKey(store: StudyStoreShape, requested: string): Pro
     return normalized;
 }
 
-export async function getAllStudyState(): Promise<{ books: Record<string, BookStudyRecord> }> {
+export async function getAllStudyState(): Promise<{
+    books: Record<string, BookStudyRecord>;
+    shelves: CustomShelf[];
+}> {
     const store = await loadStore();
-    return { books: store.books };
+    return { books: store.books, shelves: store.shelves };
+}
+
+export async function createCustomShelf(input: { name?: unknown; color?: unknown }): Promise<CustomShelf> {
+    const name = String(input.name || '').trim().slice(0, 80);
+    if (!name) throw new HttpError('نام قفسه نمی‌تواند خالی باشد.');
+    const store = await loadStore();
+    const now = new Date().toISOString();
+    const shelf: CustomShelf = {
+        id: crypto.randomUUID(),
+        name,
+        color: sanitizeColor(input.color),
+        books: [],
+        createdAt: now,
+        updatedAt: now
+    };
+    store.shelves.push(shelf);
+    await saveStore(store);
+    return shelf;
+}
+
+export async function updateCustomShelf(
+    idInput: unknown,
+    patch: { name?: unknown; color?: unknown; books?: unknown }
+): Promise<CustomShelf> {
+    const id = String(idInput || '').trim();
+    if (!id) throw new HttpError('شناسهٔ قفسه معتبر نیست.');
+    const store = await loadStore();
+    const shelf = store.shelves.find((item) => item.id === id);
+    if (!shelf) throw new HttpError('قفسهٔ موردنظر پیدا نشد.', 404);
+    if (patch.name !== undefined) {
+        const nextName = String(patch.name || '').trim().slice(0, 80);
+        if (!nextName) throw new HttpError('نام قفسه نمی‌تواند خالی باشد.');
+        shelf.name = nextName;
+    }
+    if (patch.color !== undefined) shelf.color = sanitizeColor(patch.color);
+    if (Array.isArray(patch.books)) {
+        shelf.books = [...new Set(patch.books.map(normalizeFilename).filter(Boolean))];
+    }
+    shelf.updatedAt = new Date().toISOString();
+    await saveStore(store);
+    return shelf;
+}
+
+export async function deleteCustomShelf(idInput: unknown): Promise<CustomShelf[]> {
+    const id = String(idInput || '').trim();
+    if (!id) throw new HttpError('شناسهٔ قفسه معتبر نیست.');
+    const store = await loadStore();
+    store.shelves = store.shelves.filter((item) => item.id !== id);
+    await saveStore(store);
+    return store.shelves;
+}
+
+export async function toggleBookInShelf(
+    idInput: unknown,
+    filenameInput: unknown
+): Promise<CustomShelf> {
+    const id = String(idInput || '').trim();
+    const filename = normalizeFilename(filenameInput);
+    if (!id || !filename) throw new HttpError('اطلاعات قفسه یا کتاب معتبر نیست.');
+    const store = await loadStore();
+    const shelf = store.shelves.find((item) => item.id === id);
+    if (!shelf) throw new HttpError('قفسهٔ موردنظر پیدا نشد.', 404);
+    const exists = shelf.books.includes(filename);
+    shelf.books = exists
+        ? shelf.books.filter((item) => item !== filename)
+        : [...shelf.books, filename];
+    shelf.updatedAt = new Date().toISOString();
+    await saveStore(store);
+    return shelf;
 }
 
 export async function getBookStudyState(filenameInput: unknown): Promise<BookStudyRecord> {

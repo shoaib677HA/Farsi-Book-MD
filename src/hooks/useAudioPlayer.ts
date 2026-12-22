@@ -44,6 +44,11 @@ export interface AudioPlayerControls {
     clearLoop: () => void;
     addBookmark: (label?: string) => Promise<void>;
     deleteBookmark: (bookmarkId: string) => Promise<void>;
+    queue: string[];
+    addToQueue: (id: string) => void;
+    removeFromQueue: (id: string) => void;
+    moveQueueItem: (fromIndex: number, toIndex: number) => void;
+    clearQueue: () => void;
     closePlayer: () => void;
 }
 
@@ -51,6 +56,7 @@ const VOLUME_KEY = 'md-library:audio-volume';
 const RATE_KEY = 'md-library:audio-rate';
 const VOICE_BOOST_KEY = 'md-library:audio-voice-boost';
 const SKIP_SILENCE_KEY = 'md-library:audio-skip-silence';
+const QUEUE_KEY = 'md-library:audio-queue';
 
 export function useAudioPlayer(
     audiobooks: AudiobookSummary[],
@@ -91,6 +97,20 @@ export function useAudioPlayer(
     const [loopA, setLoopAState] = useState<number | null>(null);
     const [loopB, setLoopBState] = useState<number | null>(null);
     const [loopEnabled, setLoopEnabled] = useState(false);
+    const [queue, setQueue] = useState<string[]>(() => {
+        try {
+            const raw = localStorage.getItem(QUEUE_KEY);
+            if (!raw) return [];
+            const parsed = JSON.parse(raw) as unknown;
+            return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+        } catch {
+            return [];
+        }
+    });
+    const queueRef = useRef(queue);
+    queueRef.current = queue;
+    const audiobooksRef = useRef(audiobooks);
+    audiobooksRef.current = audiobooks;
 
     // Web Audio API DSP graph refs (lazily initialized on user gesture)
     const dspRef = useRef<{
@@ -424,9 +444,27 @@ export function useAudioPlayer(
                 persistProgress(activeBook.id, nextIdx, 0, el.playbackRate || 1, undefined, true);
                 loadTrackSource(activeBook, nextIdx, 0, true);
             } else {
-                setPlaying(false);
                 persistProgress(activeBook.id, trackIndex, el.duration || 0, el.playbackRate || 1, true, true);
-                notify(`کتاب صوتی «${activeBook.title}» به پایان رسید.`, 'success');
+                const nextQueuedId = queueRef.current.find((id) => id !== activeBook.id);
+                const nextQueued = nextQueuedId
+                    ? audiobooksRef.current.find((b) => b.id === nextQueuedId)
+                    : null;
+                if (nextQueued) {
+                    setQueue((prev) => {
+                        const next = prev.filter((id) => id !== nextQueued.id);
+                        localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+                        return next;
+                    });
+                    setActiveBookId(nextQueued.id);
+                    const startTrack = Math.max(0, Math.min(nextQueued.tracks.length - 1, nextQueued.progress?.trackIndex ?? 0));
+                    const startPos = Math.max(0, nextQueued.progress?.currentTime ?? 0);
+                    setTrackIndex(startTrack);
+                    loadTrackSource(nextQueued, startTrack, startPos, true);
+                    notify(`پخش خودکار بعدی از صف: «${nextQueued.title}»`, 'info');
+                } else {
+                    setPlaying(false);
+                    notify(`کتاب صوتی «${activeBook.title}» به پایان رسید.`, 'success');
+                }
             }
         };
 
@@ -673,6 +711,45 @@ export function useAudioPlayer(
         [activeBook, notify, updateBookLocal]
     );
 
+    const addToQueue = useCallback(
+        (id: string) => {
+            if (!id) return;
+            setQueue((prev) => {
+                if (prev.includes(id)) return prev;
+                const next = [...prev, id];
+                localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+                return next;
+            });
+            const found = audiobooksRef.current.find((b) => b.id === id);
+            notify(found ? `«${found.title}» به صف پخش افزوده شد.` : 'به صف پخش افزوده شد.', 'info');
+        },
+        [notify]
+    );
+
+    const removeFromQueue = useCallback((id: string) => {
+        setQueue((prev) => {
+            const next = prev.filter((item) => item !== id);
+            localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+            return next;
+        });
+    }, []);
+
+    const moveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
+        setQueue((prev) => {
+            if (fromIndex < 0 || toIndex < 0 || fromIndex >= prev.length || toIndex >= prev.length) return prev;
+            const next = [...prev];
+            const [moved] = next.splice(fromIndex, 1);
+            next.splice(toIndex, 0, moved);
+            localStorage.setItem(QUEUE_KEY, JSON.stringify(next));
+            return next;
+        });
+    }, []);
+
+    const clearQueue = useCallback(() => {
+        setQueue([]);
+        localStorage.setItem(QUEUE_KEY, JSON.stringify([]));
+    }, []);
+
     const closePlayer = useCallback(() => {
         const el = audioRef.current;
         if (el) {
@@ -752,6 +829,11 @@ export function useAudioPlayer(
         clearLoop,
         addBookmark,
         deleteBookmark,
+        queue,
+        addToQueue,
+        removeFromQueue,
+        moveQueueItem,
+        clearQueue,
         closePlayer
     };
 }

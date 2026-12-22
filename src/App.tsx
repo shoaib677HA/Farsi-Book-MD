@@ -76,6 +76,7 @@ interface ReaderState {
     initialQuery?: string;
     initialTarget?: ReaderTarget;
     initialHeadingIndex?: number;
+    initialCompanionBook?: string | null;
 }
 
 export default function App() {
@@ -105,6 +106,7 @@ export default function App() {
     const [searchRefresh, setSearchRefresh] = useState(0);
     const [locationInfo, setLocationInfo] = useState<DataLocationInfo | null>(null);
     const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+    const [activeShelfId, setActiveShelfId] = useState<string | null>(null);
 
     const refreshLocation = useCallback(async () => {
         try {
@@ -126,12 +128,21 @@ export default function App() {
     const libraryBytes = library.books.reduce((sum, book) => sum + book.size, 0);
 
     const filteredByFacets = useMemo(() => applyFilters(library.books, filters), [library.books, filters]);
+    const activeShelf = useMemo(
+        () => (activeShelfId ? study.shelves.find((s) => s.id === activeShelfId) ?? null : null),
+        [activeShelfId, study.shelves]
+    );
     const visibleBooks = useMemo(() => {
-        if (filters.scope === 'books' && settledQuery.trim()) {
-            return filteredByFacets.filter((book) => matchesQuery(book, settledQuery));
+        let base = filteredByFacets;
+        if (activeShelf) {
+            const set = new Set(activeShelf.books);
+            base = base.filter((book) => set.has(book.filename));
         }
-        return filteredByFacets;
-    }, [filteredByFacets, filters.scope, settledQuery]);
+        if (filters.scope === 'books' && settledQuery.trim()) {
+            return base.filter((book) => matchesQuery(book, settledQuery));
+        }
+        return base;
+    }, [filteredByFacets, activeShelf, filters.scope, settledQuery]);
 
     // The query only settles once typing pauses, so neither the book list nor
     // the full-text search reacts to a half-written word.
@@ -292,7 +303,8 @@ export default function App() {
             book: BookSummary,
             initialQuery?: string,
             initialTarget?: ReaderTarget,
-            initialHeadingIndex?: number
+            initialHeadingIndex?: number,
+            initialCompanionBook?: string | null
         ) => {
             try {
                 const payload = await library.ensureContent(book);
@@ -313,7 +325,8 @@ export default function App() {
                     revision: payload.revision,
                     initialQuery,
                     initialTarget,
-                    initialHeadingIndex
+                    initialHeadingIndex,
+                    initialCompanionBook
                 });
                 if (payload.movedFrom && payload.movedFrom !== canonicalName) {
                     notify('کتاب به پوشهٔ جدید جابه‌جا شده بود؛ مسیر آن به‌روزرسانی شد.', 'info');
@@ -719,6 +732,7 @@ export default function App() {
 
                         <LibraryView
                             books={visibleBooks}
+                            allBooks={library.books}
                             totalBooks={library.books.length}
                             filters={filters}
                             loading={library.loading}
@@ -726,6 +740,32 @@ export default function App() {
                             searchOutcome={searchOutcome}
                             searchLoading={searchLoading}
                             searchActive={filters.scope !== 'books' && filters.query.trim().length >= 2}
+                            studyRecords={study.records}
+                            audiobooks={audioLib.audiobooks}
+                            activeAudioId={audioPlayer.activeBook?.id ?? null}
+                            audioPlaying={audioPlayer.playing}
+                            shelves={study.shelves}
+                            activeShelfId={activeShelfId}
+                            onSelectShelf={setActiveShelfId}
+                            onCreateShelf={async (name, color) => {
+                                const shelf = await study.createShelf(name, color);
+                                notify(`قفسهٔ «${shelf.name}» ساخته شد.`, 'success');
+                            }}
+                            onUpdateShelf={async (id, patch) => {
+                                await study.updateShelf(id, patch);
+                                notify('قفسه به‌روزرسانی شد.', 'success');
+                            }}
+                            onDeleteShelf={async (id) => {
+                                await study.deleteShelf(id);
+                                notify('قفسه حذف شد.', 'info');
+                            }}
+                            onToggleBookShelf={async (shelfId, filename) => {
+                                await study.toggleBookShelf(shelfId, filename);
+                            }}
+                            onPlayAudio={(ab) => {
+                                if (audioPlayer.activeBook?.id === ab.id) audioPlayer.togglePlay();
+                                else audioPlayer.playBook(ab);
+                            }}
                             onOpen={(book) => void openBook(book)}
                             onEdit={setEditing}
                             onToggleRead={(book) => void toggleRead(book)}
@@ -958,12 +998,14 @@ export default function App() {
 
             {reader ? (
                 <Reader
-                    key={`${reader.book.filename}-${reader.initialQuery || ''}-${reader.initialTarget?.pageIndex ?? ''}-${reader.initialTarget?.matchIndex ?? ''}-${reader.initialHeadingIndex ?? ''}`}
+                    key={`${reader.book.filename}-${reader.initialQuery || ''}-${reader.initialTarget?.pageIndex ?? ''}-${reader.initialTarget?.matchIndex ?? ''}-${reader.initialHeadingIndex ?? ''}-${reader.initialCompanionBook ?? ''}`}
                     book={reader.book}
                     content={reader.content}
                     initialQuery={reader.initialQuery}
                     initialTarget={reader.initialTarget}
                     initialHeadingIndex={reader.initialHeadingIndex}
+                    initialCompanionBook={reader.initialCompanionBook}
+                    libraryBooks={library.books}
                     readerFontSize={settings.readerFontSize}
                     onReaderFontSizeChange={settings.setReaderFontSize}
                     studyRecord={study.getRecord(reader.book.filename)}
@@ -992,10 +1034,26 @@ export default function App() {
                     onTranslate={() => setTranslating(true)}
                     onAssistant={() => panels.openPanel('assistant')}
                     hasLinkedAudio={Boolean(linkedReaderAudio)}
+                    linkedAudio={linkedReaderAudio}
                     isAudioPlaying={
                         Boolean(linkedReaderAudio) &&
                         audioPlayer.activeBook?.id === linkedReaderAudio?.id &&
                         audioPlayer.playing
+                    }
+                    audioTrackIndex={
+                        linkedReaderAudio && audioPlayer.activeBook?.id === linkedReaderAudio.id
+                            ? audioPlayer.trackIndex
+                            : linkedReaderAudio?.progress.trackIndex ?? 0
+                    }
+                    audioCurrentTime={
+                        linkedReaderAudio && audioPlayer.activeBook?.id === linkedReaderAudio.id
+                            ? audioPlayer.currentTime
+                            : linkedReaderAudio?.progress.currentTime ?? 0
+                    }
+                    audioDuration={
+                        linkedReaderAudio && audioPlayer.activeBook?.id === linkedReaderAudio.id
+                            ? audioPlayer.duration
+                            : linkedReaderAudio?.tracks[linkedReaderAudio.progress.trackIndex]?.duration ?? 0
                     }
                     onToggleLinkedAudio={() => {
                         if (!linkedReaderAudio) return;
@@ -1004,6 +1062,17 @@ export default function App() {
                         } else {
                             audioPlayer.playBook(linkedReaderAudio);
                         }
+                    }}
+                    onAudioSeekBy={(delta) => {
+                        if (!linkedReaderAudio) return;
+                        if (audioPlayer.activeBook?.id !== linkedReaderAudio.id) {
+                            audioPlayer.playBook(linkedReaderAudio);
+                        }
+                        audioPlayer.skipBy(delta);
+                    }}
+                    onOpenLinkedAudio={() => {
+                        if (!linkedReaderAudio) return;
+                        setInspectedAudioId(linkedReaderAudio.id);
                     }}
                     notify={notify}
                 />
@@ -1027,6 +1096,7 @@ export default function App() {
 
             <AudioPlayerDrawer
                 audiobook={drawerAudiobook}
+                allAudiobooks={audioLib.audiobooks}
                 open={Boolean(drawerAudiobook)}
                 player={audioPlayer}
                 onClose={() => {

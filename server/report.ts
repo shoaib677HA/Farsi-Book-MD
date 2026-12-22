@@ -55,9 +55,10 @@ export interface LibraryReport {
     sections: { name: string; books: number; words: number }[];
     authors: { name: string; books: number; words: number }[];
     duplicates: { files: string[] }[];
+    duplicateGroups: { reason: 'title' | 'size'; label: string; files: string[] }[];
     largest: ReturnType<typeof reportRowSummary>[];
     longest: ReturnType<typeof reportRowSummary>[];
-    incomplete: { filename: string; title: string; missing: string[] }[];
+    incomplete: { filename: string; title: string; missing: string[]; words?: number; hasFrontmatter?: boolean }[];
     files: ReportRow[];
 }
 
@@ -142,17 +143,54 @@ export async function buildLibraryReport(): Promise<LibraryReport> {
         authors.set(authorKey, authorEntry);
     }
 
-    const duplicateGroups = new Map<string, string[]>();
+    const normalizeTitleKey = (raw: string): string =>
+        raw
+            .replace(/\u200c/g, ' ')
+            .replace(/ي/g, 'ی')
+            .replace(/ك/g, 'ک')
+            .replace(/[ۀة]/g, 'ه')
+            .replace(/[أإآ]/g, 'ا')
+            .replace(/[\u064b-\u065f]/g, '')
+            .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+            .trim()
+            .toLowerCase()
+            .replace(/\s+/g, ' ');
+
+    const duplicateGroupsMap = new Map<string, string[]>();
+    const sizeGroupsMap = new Map<number, string[]>();
     for (const row of rows) {
-        const key = row.title.trim().toLowerCase().replace(/\s+/g, ' ');
-        if (!key) continue;
-        const list = duplicateGroups.get(key) || [];
-        list.push(row.filename);
-        duplicateGroups.set(key, list);
+        const key = normalizeTitleKey(row.title);
+        if (key && key.length >= 2) {
+            const list = duplicateGroupsMap.get(key) || [];
+            list.push(row.filename);
+            duplicateGroupsMap.set(key, list);
+        }
+        if (row.bytes >= 500) {
+            const sList = sizeGroupsMap.get(row.bytes) || [];
+            sList.push(row.filename);
+            sizeGroupsMap.set(row.bytes, sList);
+        }
     }
-    const duplicates = [...duplicateGroups.values()]
-        .filter((list) => list.length > 1)
-        .map((files) => ({ files }));
+
+    const seenPairKeys = new Set<string>();
+    const duplicateGroups: { reason: 'title' | 'size'; label: string; files: string[] }[] = [];
+    for (const [key, files] of duplicateGroupsMap.entries()) {
+        if (files.length < 2) continue;
+        const pairKey = [...files].sort().join('|');
+        seenPairKeys.add(pairKey);
+        duplicateGroups.push({ reason: 'title', label: `عنوان مشابه: ${key}`, files });
+    }
+    for (const [bytes, files] of sizeGroupsMap.entries()) {
+        if (files.length < 2) continue;
+        const pairKey = [...files].sort().join('|');
+        if (seenPairKeys.has(pairKey)) continue;
+        duplicateGroups.push({
+            reason: 'size',
+            label: `حجم کاملاً یکسان (${bytes.toLocaleString('fa-IR')} بایت)`,
+            files
+        });
+    }
+    const duplicates = duplicateGroups.map((group) => ({ files: group.files }));
     const libraryFolders = snapshot.folders.length ? snapshot.folders : await listLibraryFolders().catch(() => []);
 
     const report: LibraryReport = {
@@ -178,11 +216,18 @@ export async function buildLibraryReport(): Promise<LibraryReport> {
             .sort((a, b) => b.books - a.books || a.name.localeCompare(b.name, 'fa'))
             .slice(0, 20),
         duplicates,
+        duplicateGroups,
         largest: [...rows].sort((a, b) => b.bytes - a.bytes).slice(0, 10).map(reportRowSummary),
         longest: [...rows].sort((a, b) => b.words - a.words).slice(0, 10).map(reportRowSummary),
         incomplete: rows
-            .filter((row) => row.missing.length > 0)
-            .map((row) => ({ filename: row.filename, title: row.title, missing: row.missing })),
+            .filter((row) => row.missing.length > 0 || !row.hasFrontmatter || row.words < 80)
+            .map((row) => ({
+                filename: row.filename,
+                title: row.title,
+                missing: row.missing,
+                words: row.words,
+                hasFrontmatter: row.hasFrontmatter
+            })),
         files: rows
     };
 
