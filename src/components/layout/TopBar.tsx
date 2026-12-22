@@ -11,6 +11,9 @@ interface TopBarProps {
     notesCount?: number;
     audioPlaying: boolean;
     loading: boolean;
+    searchOpen: boolean;
+    hasSearchQuery: boolean;
+    onSearch: () => void;
     onCycleTheme: () => void;
     onSwitchWorkspace: (mode: 'books' | 'audio' | 'notes') => void;
     onFilter: () => void;
@@ -57,6 +60,9 @@ export function TopBar({
     notesCount,
     audioPlaying,
     loading,
+    searchOpen,
+    hasSearchQuery,
+    onSearch,
     onCycleTheme,
     onSwitchWorkspace,
     onFilter,
@@ -115,6 +121,13 @@ export function TopBar({
                 </nav>
 
                 <div className="topbar__actions">
+                    <IconButton
+                        icon="search"
+                        label="جست‌وجو در کتابخانه (Ctrl+K یا /)"
+                        active={searchOpen || hasSearchQuery}
+                        onClick={onSearch}
+                        className="topbar__search-btn"
+                    />
                     <IconButton
                         icon="refresh"
                         label="تازه‌سازی کتابخانه"

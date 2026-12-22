@@ -19,9 +19,9 @@ import { BatchPanel } from './components/panels/BatchPanel';
 import { FilterPanel } from './components/panels/FilterPanel';
 import { FloatingPanel } from './components/panels/FloatingPanel';
 import { ReportPanel } from './components/panels/ReportPanel';
-import { SearchPanel } from './components/panels/SearchPanel';
 import { SettingsPanel } from './components/panels/SettingsPanel';
 import { Reader } from './components/reader/Reader';
+import { GlobalSearchModal, type ModalSearchScope } from './components/search/GlobalSearchModal';
 import { ToastStack } from './components/ui/Toasts';
 import { Icon, type IconName } from './components/icons';
 import { useAudiobooks } from './hooks/useAudiobooks';
@@ -34,7 +34,7 @@ import { useStudyState } from './hooks/useStudyState';
 import { useToasts } from './hooks/useToasts';
 import { api, ApiError } from './lib/api';
 import { activeFilterCount, applyFilters, buildFacets, emptyFilters, matchesQuery } from './lib/filters';
-import { createEmptyOutcome, defaultSearchOptions, describeQuery, summarize } from './lib/search';
+import { createEmptyOutcome, defaultSearchOptions, describeQuery, normalizeTerm, parseQuery, summarize } from './lib/search';
 import type {
     AudiobookSummary,
     BookMetadata,
@@ -98,6 +98,9 @@ export default function App() {
     const [editingAudio, setEditingAudio] = useState<AudiobookSummary | null>(null);
     const [inspectedAudioId, setInspectedAudioId] = useState<string | null>(null);
     const [translating, setTranslating] = useState(false);
+    const [searchOpen, setSearchOpen] = useState(false);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [searchModalScope, setSearchModalScope] = useState<ModalSearchScope>('all');
     const [searchOptions, setSearchOptions] = useState<SearchOptions>(defaultSearchOptions);
     const [searchOutcome, setSearchOutcome] = useState<SearchOutcome>(createEmptyOutcome);
     const [searchLoading, setSearchLoading] = useState(false);
@@ -138,22 +141,56 @@ export default function App() {
             const set = new Set(activeShelf.books);
             base = base.filter((book) => set.has(book.filename));
         }
-        if (filters.scope === 'books' && settledQuery.trim()) {
-            return base.filter((book) => matchesQuery(book, settledQuery));
+        if (filters.query.trim()) {
+            return base.filter((book) => matchesQuery(book, filters.query));
         }
         return base;
-    }, [filteredByFacets, activeShelf, filters.scope, settledQuery]);
+    }, [filteredByFacets, activeShelf, filters.query]);
 
-    // The query only settles once typing pauses, so neither the book list nor
-    // the full-text search reacts to a half-written word.
+    const matchedSearchBooks = useMemo(() => {
+        const raw = searchQuery.trim();
+        if (!raw) return [];
+        const base =
+            onlySelected && selection.size
+                ? library.books.filter((book) => selection.has(book.filename))
+                : filters.inFiltered
+                    ? filteredByFacets
+                    : library.books;
+        const parsed = parseQuery(raw, { ...searchOptions, mode: 'all' });
+        if (!parsed.fields.length) {
+            return base.filter((book) => matchesQuery(book, raw));
+        }
+        return base.filter((book) => {
+            const meta = book.frontmatter;
+            const map = {
+                title: normalizeTerm(String(meta['نام کتاب'] || book.filename)),
+                author: normalizeTerm(String(meta['نویسنده'] || '')),
+                translator: normalizeTerm(String(meta['مترجم'] || '')),
+                section: normalizeTerm(String(meta['بخش'] || '')),
+                tag: normalizeTerm(Array.isArray(meta['برچسب ها']) ? meta['برچسب ها'].join(' ') : ''),
+                folder: normalizeTerm(book.filename.replace(/\/[^/]*$/, ''))
+            };
+            for (const f of parsed.fields) {
+                const needle = normalizeTerm(f.value);
+                if (!needle) continue;
+                const hit = map[f.field].includes(needle);
+                if (f.negative ? hit : !hit) return false;
+            }
+            const positiveTerms = parsed.terms.filter((t) => !t.negative && t.text);
+            if (!positiveTerms.length) return true;
+            const haystack = `${map.title} ${map.author} ${map.translator} ${map.section} ${map.tag} ${map.folder}`;
+            return positiveTerms.every((t) => haystack.includes(t.text));
+        });
+    }, [searchQuery, searchOptions, onlySelected, selection, library.books, filters.inFiltered, filteredByFacets]);
+
+    // The query only settles once typing pauses, so full-text search never reacts
+    // to half-written words.
     useEffect(() => {
-        if (filters.query === settledQuery) return;
-        // Clearing the box takes effect at once; a typed query waits for the
-        // pause so half-written words never trigger a search.
-        const delay = filters.query.trim() ? 700 : 0;
-        const timer = setTimeout(() => setSettledQuery(filters.query), delay);
+        if (searchQuery === settledQuery) return;
+        const delay = searchQuery.trim() ? 450 : 0;
+        const timer = setTimeout(() => setSettledQuery(searchQuery), delay);
         return () => clearTimeout(timer);
-    }, [filters.query, settledQuery]);
+    }, [searchQuery, settledQuery]);
 
     useEffect(() => {
         setSelection((current) => {
@@ -164,13 +201,15 @@ export default function App() {
     }, [library.books]);
 
     useEffect(() => {
-        if (filters.scope === 'books') {
-            setSearchOutcome(createEmptyOutcome());
-            setSearchLoading(false);
+        if (!searchOpen || searchModalScope === 'books') {
+            if (searchModalScope === 'books') {
+                setSearchOutcome(createEmptyOutcome());
+                setSearchLoading(false);
+            }
             return;
         }
         const query = settledQuery.trim();
-        if (filters.query.trim() !== query) return;
+        if (searchQuery.trim() !== query) return;
         if (query.length < 2) {
             setSearchOutcome(createEmptyOutcome());
             setSearchLoading(false);
@@ -178,7 +217,7 @@ export default function App() {
         }
 
         const options: SearchOptions =
-            filters.scope === 'toc' ? { ...searchOptions, headingsOnly: true } : searchOptions;
+            searchModalScope === 'toc' ? { ...searchOptions, headingsOnly: true } : { ...searchOptions, headingsOnly: false };
         const description = describeQuery(query, options);
         if (description.error) {
             setSearchOutcome({
@@ -296,7 +335,7 @@ export default function App() {
             controller.abort();
             if (refreshTimer) clearTimeout(refreshTimer);
         };
-    }, [filters, settledQuery, searchOptions, onlySelected, selection, library.books, searchRefresh]);
+    }, [searchOpen, searchModalScope, filters, settledQuery, searchQuery, searchOptions, onlySelected, selection, library.books, searchRefresh]);
 
     const openBook = useCallback(
         async (
@@ -534,12 +573,12 @@ export default function App() {
     );
 
     const openFilters = useCallback(() => panels.openPanel('filter'), [panels]);
-    const openSearchPanel = useCallback(() => panels.openPanel('search'), [panels]);
     const applyFiltersPanel = useCallback(() => panels.closePanel('filter'), [panels]);
-    const clearFilters = useCallback(() => setFilters({ ...emptyFilters, query: filters.query, scope: filters.scope }), [filters.query, filters.scope]);
+    const clearFilters = useCallback(() => setFilters({ ...emptyFilters }), []);
 
     const isBlocked = useCallback(
         () =>
+            searchOpen ||
             Boolean(reader) ||
             addOpen ||
             addAudioOpen ||
@@ -548,17 +587,13 @@ export default function App() {
             Boolean(inspectedAudioId) ||
             audioPlayer.drawerOpen ||
             Boolean(document.querySelector('.modal-layer')),
-        [reader, addOpen, addAudioOpen, editing, editingAudio, inspectedAudioId, audioPlayer.drawerOpen]
+        [searchOpen, reader, addOpen, addAudioOpen, editing, editingAudio, inspectedAudioId, audioPlayer.drawerOpen]
     );
 
     const hotkeys = useMemo(
         () => ({
-            onSearch: () => {
-                const input = document.querySelector<HTMLInputElement>('.search-card__input');
-                input?.focus();
-                input?.select();
-            },
-            onSearchPanel: () => panels.togglePanel('search'),
+            onSearch: () => setSearchOpen(true),
+            onSearchPanel: () => setSearchOpen((open) => !open),
             onFilter: () => panels.togglePanel('filter'),
             onSettings: () => panels.togglePanel('settings'),
             onReport: () => panels.togglePanel('report'),
@@ -581,7 +616,7 @@ export default function App() {
     };
 
     const minimized = (Object.keys(PANEL_META) as PanelId[]).filter(
-        (id) => panels.panels[id].open && panels.panels[id].minimized
+        (id) => id !== 'search' && panels.panels[id].open && panels.panels[id].minimized
     );
 
     const drawerAudiobook = useMemo(() => {
@@ -612,6 +647,9 @@ export default function App() {
                 notesCount={study.totals.totalItems}
                 audioPlaying={audioPlayer.playing}
                 loading={workspace === 'audio' ? audioLib.loading : workspace === 'notes' ? study.loading : library.loading}
+                searchOpen={searchOpen}
+                hasSearchQuery={Boolean(searchQuery.trim() || filters.query.trim())}
+                onSearch={() => setSearchOpen(true)}
                 onCycleTheme={settings.cycleTheme}
                 onSwitchWorkspace={(mode) => {
                     setWorkspace(mode);
@@ -703,21 +741,7 @@ export default function App() {
                             sections={sectionCount}
                             favorites={favoriteCount}
                             read={readCount}
-                            query={filters.query}
-                            scope={filters.scope}
-                            inFiltered={filters.inFiltered}
                             loading={library.loading}
-                            options={searchOptions}
-                            onlySelected={onlySelected}
-                            selectionCount={selection.size}
-                            onOptions={setSearchOptions}
-                            onOnlySelected={setOnlySelected}
-                            onQuery={(query) => setFilters((current) => ({ ...current, query }))}
-                            onScope={(scope) => setFilters((current) => ({ ...current, scope }))}
-                            onInFiltered={(inFiltered) => setFilters((current) => ({ ...current, inFiltered }))}
-                            onOpenFilters={openFilters}
-                            onOpenSearch={openSearchPanel}
-                            onAdd={() => setAddOpen(true)}
                         />
 
                         {library.error ? (
@@ -739,7 +763,7 @@ export default function App() {
                             selection={selection}
                             searchOutcome={searchOutcome}
                             searchLoading={searchLoading}
-                            searchActive={filters.scope !== 'books' && filters.query.trim().length >= 2}
+                            searchActive={false}
                             studyRecords={study.records}
                             audiobooks={audioLib.audiobooks}
                             activeAudioId={audioPlayer.activeBook?.id ?? null}
@@ -810,40 +834,36 @@ export default function App() {
                 </FloatingPanel>
             ) : null}
 
-            {panels.panels.search.open && !panels.panels.search.minimized ? (
-                <FloatingPanel
-                    {...PANEL_META.search}
-                    layout={panels.panels.search.layout}
-                    zIndex={zIndexFor('search')}
-                    onFocus={() => panels.focusPanel('search')}
-                    onClose={() => panels.closePanel('search')}
-                    onMinimize={() => panels.minimizePanel('search')}
-                    onToggleMaximize={() => panels.toggleMaximize('search')}
-                    onLayoutChange={(layout) => panels.updateLayout('search', layout)}
-                >
-                    <SearchPanel
-                        query={filters.query}
-                        scope={filters.scope}
-                        inFiltered={filters.inFiltered}
-                        onlySelected={onlySelected}
-                        selectionCount={selection.size}
-                        options={searchOptions}
-                        outcome={searchOutcome}
-                        loading={searchLoading}
-                        onQuery={(query) => setFilters((current) => ({ ...current, query }))}
-                        onScope={(scope) => setFilters((current) => ({ ...current, scope }))}
-                        onInFiltered={(inFiltered) => setFilters((current) => ({ ...current, inFiltered }))}
-                        onOnlySelected={setOnlySelected}
-                        onOptions={setSearchOptions}
-                        onOpenHit={openHit}
-                        onOpenBook={openSearchBook}
-                        onOpenFilters={openFilters}
-                        onClear={() => setFilters((current) => ({ ...current, query: '' }))}
-                        onSelectBooks={(filenames) => setSelection(new Set(filenames))}
-                        notify={notify}
-                    />
-                </FloatingPanel>
-            ) : null}
+            <GlobalSearchModal
+                open={searchOpen}
+                query={searchQuery}
+                scope={searchModalScope}
+                inFiltered={filters.inFiltered}
+                onlySelected={onlySelected}
+                selectionCount={selection.size}
+                options={searchOptions}
+                outcome={searchOutcome}
+                loading={searchLoading}
+                matchedBooks={matchedSearchBooks}
+                facets={facets}
+                onClose={() => setSearchOpen(false)}
+                onQuery={setSearchQuery}
+                onScope={setSearchModalScope}
+                onInFiltered={(inFiltered) => setFilters((current) => ({ ...current, inFiltered }))}
+                onOnlySelected={setOnlySelected}
+                onOptions={setSearchOptions}
+                onOpenBookSummary={(book) => void openBook(book)}
+                onOpenHit={openHit}
+                onOpenSearchBook={openSearchBook}
+                onOpenFilters={openFilters}
+                onApplyToShelf={(q) => {
+                    setWorkspace('books');
+                    setFilters((current) => ({ ...current, query: q, scope: 'books' }));
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                onSelectBooks={(filenames) => setSelection(new Set(filenames))}
+                notify={notify}
+            />
 
             {panels.panels.settings.open && !panels.panels.settings.minimized ? (
                 <FloatingPanel

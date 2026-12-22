@@ -15,6 +15,13 @@ interface HotkeyMap {
 export function useHotkeys(handlers: HotkeyMap): void {
     useEffect(() => {
         const listener = (event: KeyboardEvent) => {
+            const key = event.key.toLowerCase();
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && key === 'k') {
+                if (handlers.isBlocked()) return;
+                event.preventDefault();
+                handlers.onSearch();
+                return;
+            }
             if (event.ctrlKey || event.metaKey || event.altKey) return;
             const target = event.target as HTMLElement | null;
             if (
@@ -27,8 +34,6 @@ export function useHotkeys(handlers: HotkeyMap): void {
                 return;
             }
             if (handlers.isBlocked()) return;
-
-            const key = event.key.toLowerCase();
             if (event.key === '/') {
                 event.preventDefault();
                 handlers.onSearch();

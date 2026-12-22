@@ -121,10 +121,13 @@ export function LibraryView({
         return () => observer.disconnect();
     }, [shown.length, sorted.length]);
 
-    const active = activeFilterCount(filters);
+    const active = activeFilterCount(filters) + (filters.query.trim() ? 1 : 0);
     const allSelected = sorted.length > 0 && sorted.every((book) => selection.has(book.filename));
 
     const chips: { label: string; onRemove: () => void }[] = [
+        ...(filters.query.trim()
+            ? [{ label: `جست‌وجو: ${filters.query.trim()}`, onRemove: () => onFiltersChange({ ...filters, query: '' }) }]
+            : []),
         ...filters.sections.map((value) => ({
             label: `موضوع: ${value}`,
             onRemove: () => onFiltersChange({ ...filters, sections: filters.sections.filter((item) => item !== value) })
