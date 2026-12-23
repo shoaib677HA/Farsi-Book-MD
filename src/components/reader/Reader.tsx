@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { api } from '../../lib/api';
 import { extractHeadingsFromMarkdown, matchChapterToHeading } from '../../lib/audioMatch';
 import { cn, faNumber, formatClockTime } from '../../lib/format';
-import { buildHighlightPattern, normalizeTerm } from '../../lib/search';
+import { buildHighlightPattern, foldChar, matchesFolded, normalizeTerm } from '../../lib/search';
 import { parseBookPages } from '../../lib/markdown';
 import type {
     AudiobookSummary,
@@ -310,15 +310,11 @@ function formatRemainingMinutes(words: number): string {
 }
 
 function normalizeHighlightChar(ch: string, ignoreZwnj: boolean): string {
-    if (ch === 'ي' || ch === 'ى' || ch === 'ئ') return 'ی';
-    if (ch === 'ك') return 'ک';
-    if (ch === 'ة') return 'ه';
-    if (ch === 'ؤ') return 'و';
-    if (ch === 'أ' || ch === 'إ') return 'ا';
-    if (/[\u064B-\u065F\u0670\u0640]/.test(ch)) return '';
     if (ignoreZwnj && (ch === '\u200c' || ch === '\u200d' || ch === '\u200e' || ch === '\u200f')) return '';
     if (/\s/.test(ch) || ch === '\u00a0') return ' ';
-    return ch.toLocaleLowerCase('fa');
+    const folded = foldChar(ch);
+    if (!folded) return '';
+    return folded.toLocaleLowerCase('fa');
 }
 
 function normalizeQuoteForHighlight(raw: string, ignoreZwnj: boolean): string {
@@ -1432,11 +1428,9 @@ export function Reader({
                 }
             }
 
-            const hint = (initialTarget.text || '').replace(/[\u064B-\u0652\u0640]/g, '').trim();
-            if (!chosen && hint) {
-                chosen = pageMarks.find((mark) =>
-                    (mark.textContent || '').replace(/[\u064B-\u0652\u0640]/g, '').includes(hint)
-                );
+            const hint = (initialTarget.text || '').trim();
+            if (!chosen && hint && normalizeTerm(hint)) {
+                chosen = pageMarks.find((mark) => matchesFolded(mark.textContent || '', hint));
             }
             if (!chosen && pageMarks.length) {
                 chosen = pageMarks[Math.min(Math.max(0, initialTarget.matchIndex), pageMarks.length - 1)];

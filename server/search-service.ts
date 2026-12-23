@@ -9,7 +9,7 @@ import {
     gateBooks,
     getSearchIndexStatusAsync
 } from './search-index.js';
-import { foldText } from './text-fold.js';
+import { foldText, foldTextTaMarbuta, hasTaMarbuta } from './text-fold.js';
 import { HttpError } from './http.js';
 import { parseQuery, searchBook } from '../src/lib/search';
 import type { BookSummary as SearchBookSummary, SearchBookResult, SearchOptions } from '../src/types';
@@ -106,10 +106,20 @@ function contentMayMatch(
     if (!unresolved.length) return true;
 
     const folded = foldText(content);
+    let taFolded: string | null = null;
+    const getTaFolded = (): string => {
+        if (taFolded === null) taFolded = hasTaMarbuta(content) ? foldTextTaMarbuta(content) : '';
+        return taFolded;
+    };
+    const mightHaveTaVariant = (needle: string): boolean => /[\p{L}\p{N}]{2}ت(?=$|\s)/u.test(needle);
+
     for (const term of unresolved) {
         if (term.regex) {
             const pattern = foldedRegex(term);
             if (!pattern || pattern.test(folded)) {
+                anyHit = true;
+                if (!requireAll) return true;
+            } else if (hasTaMarbuta(content) && pattern.test(getTaFolded())) {
                 anyHit = true;
                 if (!requireAll) return true;
             } else if (requireAll) {
@@ -117,7 +127,10 @@ function contentMayMatch(
             }
             continue;
         }
-        if (folded.includes(term.text)) {
+        const matched =
+            folded.includes(term.text) ||
+            (mightHaveTaVariant(term.text) && getTaFolded().includes(term.text));
+        if (matched) {
             anyHit = true;
             if (!requireAll) return true;
         } else if (requireAll) {

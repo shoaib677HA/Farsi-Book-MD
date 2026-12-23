@@ -34,7 +34,7 @@ import { useStudyState } from './hooks/useStudyState';
 import { useToasts } from './hooks/useToasts';
 import { api, ApiError } from './lib/api';
 import { activeFilterCount, applyFilters, buildFacets, emptyFilters, matchesQuery } from './lib/filters';
-import { createEmptyOutcome, defaultSearchOptions, describeQuery, normalizeTerm, parseQuery, summarize } from './lib/search';
+import { createEmptyOutcome, defaultSearchOptions, describeQuery, matchesFolded, normalizeTerm, parseQuery, summarize } from './lib/search';
 import type {
     AudiobookSummary,
     BookMetadata,
@@ -162,24 +162,23 @@ export default function App() {
         }
         return base.filter((book) => {
             const meta = book.frontmatter;
-            const map = {
-                title: normalizeTerm(String(meta['نام کتاب'] || book.filename)),
-                author: normalizeTerm(String(meta['نویسنده'] || '')),
-                translator: normalizeTerm(String(meta['مترجم'] || '')),
-                section: normalizeTerm(String(meta['بخش'] || '')),
-                tag: normalizeTerm(Array.isArray(meta['برچسب ها']) ? meta['برچسب ها'].join(' ') : ''),
-                folder: normalizeTerm(book.filename.replace(/\/[^/]*$/, ''))
+            const rawMap = {
+                title: String(meta['نام کتاب'] || book.filename),
+                author: String(meta['نویسنده'] || ''),
+                translator: String(meta['مترجم'] || ''),
+                section: String(meta['بخش'] || ''),
+                tag: Array.isArray(meta['برچسب ها']) ? meta['برچسب ها'].join(' ') : '',
+                folder: book.filename.replace(/\/[^/]*$/, '')
             };
             for (const f of parsed.fields) {
-                const needle = normalizeTerm(f.value);
-                if (!needle) continue;
-                const hit = map[f.field].includes(needle);
+                if (!normalizeTerm(f.value)) continue;
+                const hit = matchesFolded(rawMap[f.field], f.value);
                 if (f.negative ? hit : !hit) return false;
             }
             const positiveTerms = parsed.terms.filter((t) => !t.negative && t.text);
             if (!positiveTerms.length) return true;
-            const haystack = `${map.title} ${map.author} ${map.translator} ${map.section} ${map.tag} ${map.folder}`;
-            return positiveTerms.every((t) => haystack.includes(t.text));
+            const rawHaystack = `${rawMap.title} ${rawMap.author} ${rawMap.translator} ${rawMap.section} ${rawMap.tag} ${rawMap.folder}`;
+            return positiveTerms.every((t) => matchesFolded(rawHaystack, t.raw));
         });
     }, [searchQuery, searchOptions, onlySelected, selection, library.books, filters.inFiltered, filteredByFacets]);
 

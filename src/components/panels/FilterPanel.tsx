@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { Facets } from '../../lib/filters';
 import { activeFilterCount } from '../../lib/filters';
+import { matchesFolded } from '../../lib/search';
 import { faNumber } from '../../lib/format';
 import type { LibraryFilters } from '../../types';
 import { Icon, type IconName } from '../icons';
@@ -50,9 +51,8 @@ interface CheckListProps {
 function CheckList({ items, selected, onToggle, searchable = true, emptyLabel = 'موردی نیست' }: CheckListProps) {
     const [query, setQuery] = useState('');
     const filtered = useMemo(() => {
-        const needle = query.trim().toLocaleLowerCase('fa');
-        if (!needle) return items;
-        return items.filter((item) => item.value.toLocaleLowerCase('fa').includes(needle));
+        if (!query.trim()) return items;
+        return items.filter((item) => matchesFolded(item.value, query));
     }, [items, query]);
 
     return (

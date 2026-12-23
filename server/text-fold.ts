@@ -8,26 +8,61 @@ const LETTER_FOLD: Record<string, string> = {
     'ي': 'ی',
     'ى': 'ی',
     'ئ': 'ی',
+    'ے': 'ی',
+    'ې': 'ی',
+    'ێ': 'ی',
+    'ۍ': 'ی',
+    'ۑ': 'ی',
+    'ؠ': 'ی',
     'ك': 'ک',
+    'ڪ': 'ک',
+    'ګ': 'ک',
+    'ڭ': 'ک',
+    'ڬ': 'ک',
+    'ڰ': 'ک',
     'ة': 'ه',
     'ۀ': 'ه',
+    'ە': 'ه',
+    'ہ': 'ه',
+    'ھ': 'ه',
+    'ۃ': 'ه',
+    'ۂ': 'ه',
     'أ': 'ا',
     'إ': 'ا',
     'آ': 'ا',
     'ٱ': 'ا',
+    'ٲ': 'ا',
+    'ٳ': 'ا',
+    'ٵ': 'ا',
     'ؤ': 'و',
-    'ء': ''
+    'ۆ': 'و',
+    'ۇ': 'و',
+    'ۉ': 'و',
+    'ء': '',
+    'ﺀ': ''
 };
 
-const REMOVABLE = /[\u064B-\u0652\u0670\u0640\u200E\u200F\u202A-\u202E]/g;
-const MAPPED_LETTERS = /[يكةۀأإآٱؤء]/g;
+const REMOVABLE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const MAPPED_LETTERS = /[يكڪګڭڬڰةۀەہھۃۂأإآٱٲٳٵؤۆۇۉءﺀيىئېێۍۑےؠ]/g;
+const PRESENTATION_FORMS = /[\uFB50-\uFDFF\uFE70-\uFEFC]/;
 const DIGITS = /[\u06F0-\u06F9\u0660-\u0669]/g;
-const JOINERS = /[\u200C\u200D]/g;
+const JOINERS = /[\u200C\u200D\u00A0]/g;
 const SPACES = /\s+/g;
+const TA_MARBUTA = /[ةۃ]/;
+const TA_MARBUTA_ALL = /[ةۃ]/g;
+
+function normalizePresentation(value: string): string {
+    return PRESENTATION_FORMS.test(value) ? value.normalize('NFKC') : value;
+}
 
 function foldDigit(digit: string): string {
     const code = digit.charCodeAt(0);
     return code >= 0x06f0 ? String(code - 0x06f0) : String(code - 0x0660);
+}
+
+/** True when a string contains Arabic ta marbuta (ة or ۃ). */
+export function hasTaMarbuta(value: string): boolean {
+    return TA_MARBUTA.test(value);
 }
 
 /**
@@ -37,8 +72,25 @@ function foldDigit(digit: string): string {
  * byte of a multi-gigabyte library and is the hottest part of indexing.
  */
 export function foldText(value: string): string {
-    return String(value || '')
+    return normalizePresentation(String(value || ''))
         .replace(REMOVABLE, '')
+        .replace(DIGITS, foldDigit)
+        .replace(MAPPED_LETTERS, (letter) => LETTER_FOLD[letter] ?? letter)
+        .replace(JOINERS, ' ')
+        .replace(SPACES, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+/**
+ * Variant of `foldText` that maps Arabic ta marbuta (ة/ۃ) to Persian `ت`
+ * instead of `ه`, so Persian spellings like «حقیقت» or «سنت» match Arabic
+ * «حقيقة» and «سنة» without changing the source books.
+ */
+export function foldTextTaMarbuta(value: string): string {
+    return normalizePresentation(String(value || ''))
+        .replace(REMOVABLE, '')
+        .replace(TA_MARBUTA_ALL, 'ت')
         .replace(DIGITS, foldDigit)
         .replace(MAPPED_LETTERS, (letter) => LETTER_FOLD[letter] ?? letter)
         .replace(JOINERS, ' ')
@@ -64,7 +116,7 @@ export function tokenizeFolded(folded: string): string[] {
 
 /** Folds a single word (not a whole document). */
 export function foldToken(token: string): string {
-    return token
+    return normalizePresentation(token)
         .replace(REMOVABLE, '')
         .replace(DIGITS, foldDigit)
         .replace(MAPPED_LETTERS, (letter) => LETTER_FOLD[letter] ?? letter)
@@ -76,15 +128,32 @@ export function foldToken(token: string): string {
  *
  * Splitting the original text and folding only the distinct words is several
  * times faster than folding every character of a multi-gigabyte library, and
- * it yields exactly the same tokens a folded document would.
+ * it yields exactly the same tokens a folded document would. Arabic words
+ * ending in ta marbuta (ة/ۃ) are additionally indexed with a trailing `ت` so
+ * Persian queries such as «حقیقت» or «سنت» never get skipped by the index.
  */
 export function distinctTokens(value: string): Set<string> {
     const seen = new Set<string>();
-    const parts = String(value || '').split(/[^\p{L}\p{N}]+/u);
+    // Include Unicode combining marks (\p{M}) and tatweel (\u0640) so vocalized
+    // Arabic words stay intact instead of splitting at every harakat/diacritic.
+    const parts = String(value || '').split(/[^\p{L}\p{N}\p{M}\u0640]+/u);
     for (const part of parts) {
         if (part.length < 2) continue;
-        const token = foldToken(part);
-        if (token.length >= 2) seen.add(token);
+        const normalized = normalizePresentation(part);
+        const token = normalized
+            .replace(REMOVABLE, '')
+            .replace(DIGITS, foldDigit)
+            .replace(MAPPED_LETTERS, (letter) => LETTER_FOLD[letter] ?? letter)
+            .toLowerCase();
+        if (token.length < 2) continue;
+        seen.add(token);
+        if (TA_MARBUTA.test(normalized)) {
+            const stripped = normalized.replace(REMOVABLE, '');
+            const lastChar = stripped.charAt(stripped.length - 1);
+            if ((lastChar === 'ة' || lastChar === 'ۃ') && token.endsWith('ه')) {
+                seen.add(`${token.slice(0, -1)}ت`);
+            }
+        }
     }
     return seen;
 }

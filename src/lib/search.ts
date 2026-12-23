@@ -59,37 +59,91 @@ const LETTER_FOLD: Record<string, string> = {
     'ي': 'ی',
     'ى': 'ی',
     'ئ': 'ی',
+    'ے': 'ی',
+    'ې': 'ی',
+    'ێ': 'ی',
+    'ۍ': 'ی',
+    'ۑ': 'ی',
+    'ؠ': 'ی',
     'ك': 'ک',
+    'ڪ': 'ک',
+    'ګ': 'ک',
+    'ڭ': 'ک',
+    'ڬ': 'ک',
+    'ڰ': 'ک',
     'ة': 'ه',
     'ۀ': 'ه',
+    'ە': 'ه',
+    'ہ': 'ه',
+    'ھ': 'ه',
+    'ۃ': 'ه',
+    'ۂ': 'ه',
     'أ': 'ا',
     'إ': 'ا',
     'آ': 'ا',
     'ٱ': 'ا',
+    'ٲ': 'ا',
+    'ٳ': 'ا',
+    'ٵ': 'ا',
     'ؤ': 'و',
-    'ء': ''
+    'ۆ': 'و',
+    'ۇ': 'و',
+    'ۉ': 'و',
+    'ء': '',
+    'ﺀ': ''
 };
 
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+const PRESENTATION_FORMS = /[\uFB50-\uFDFF\uFE70-\uFEFC]/;
+const TA_MARBUTA_RE = /[ةۃ\uFE93\uFE94]/;
+const FINAL_TA_RE = /[\p{L}\p{N}]{2}ت(?=$|\s)/u;
+
+function isTaMarbutaChar(char: string): boolean {
+    return char === 'ة' || char === 'ۃ' || char === '\uFE93' || char === '\uFE94';
+}
+
+export function hasTaMarbuta(value: string): boolean {
+    return TA_MARBUTA_RE.test(value);
+}
+
+function mightHaveTaVariant(needle: string): boolean {
+    return FINAL_TA_RE.test(needle);
+}
 
 function isRemovable(code: number): boolean {
     return (
+        (code >= 0x0610 && code <= 0x061a) ||
         (code >= 0x064b && code <= 0x065f) ||
         code === 0x0670 ||
         (code >= 0x06d6 && code <= 0x06ed) ||
+        code === 0x0640 ||
         code === 0x200e ||
         code === 0x200f ||
-        (code >= 0x202a && code <= 0x202e)
+        (code >= 0x202a && code <= 0x202e) ||
+        (code >= 0x2066 && code <= 0x2069) ||
+        code === 0xfeff
     );
 }
 
-function foldChar(char: string): string {
-    if (LETTER_FOLD[char] !== undefined) return LETTER_FOLD[char];
+function expandPresentationChar(char: string): string {
+    return PRESENTATION_FORMS.test(char) ? char.normalize('NFKC') : char;
+}
+
+export function foldChar(char: string): string {
     const code = char.charCodeAt(0);
+    if (isRemovable(code)) return '';
+    if (char === '\u200c' || char === '\u200d' || char === '\u00a0') return ' ';
     if (code >= 0x06f0 && code <= 0x06f9) return String(code - 0x06f0);
     if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
-    if (char === '\u200c' || char === '\u200d' || char === '\u00a0') return ' ';
-    if (char === '\u0640' || isRemovable(code)) return '';
+    if (LETTER_FOLD[char] !== undefined) return LETTER_FOLD[char];
+    if (PRESENTATION_FORMS.test(char)) {
+        const expanded = char.normalize('NFKC');
+        let out = '';
+        for (const unit of expanded) {
+            out += foldChar(unit);
+        }
+        return out;
+    }
     return char;
 }
 
@@ -132,6 +186,65 @@ export function normalizeLine(original: string, caseSensitive = false): Normaliz
 
 export function normalizeTerm(value: string, caseSensitive = false): string {
     return normalizeLine(value, caseSensitive).text;
+}
+
+/**
+ * Variant of `normalizeTerm` that maps Arabic ta marbuta (ة/ۃ) to Persian `ت`
+ * so queries like «حقیقت» or «سنت» match Arabic «حقيقة» and «سنة».
+ */
+export function normalizeTermTaMarbuta(value: string, caseSensitive = false): string {
+    const source = expandPresentationChar(value);
+    const chars: string[] = [];
+    let previousSpace = false;
+    for (let index = 0; index < source.length; index += 1) {
+        const raw = source[index];
+        const folded = isTaMarbutaChar(raw) ? 'ت' : foldChar(raw);
+        if (!folded) continue;
+        const piece = caseSensitive ? folded : folded.toLowerCase();
+        for (const unit of piece) {
+            if (/\s/.test(unit)) {
+                if (previousSpace) continue;
+                previousSpace = true;
+                chars.push(' ');
+                continue;
+            }
+            previousSpace = false;
+            chars.push(unit);
+        }
+    }
+    return chars.join('').trim();
+}
+
+/** Builds a 1-to-1 length-preserving view of `line.text` with original ta marbuta mapped to `ت`. */
+function taMarbutaView(original: string, line: NormalizedLine): string | null {
+    if (!hasTaMarbuta(original)) return null;
+    let changed = false;
+    const chars = line.text.split('');
+    for (let i = 0; i < chars.length; i += 1) {
+        if (chars[i] !== 'ه') continue;
+        const origChar = original[line.map[i]];
+        if (origChar && isTaMarbutaChar(origChar)) {
+            chars[i] = 'ت';
+            changed = true;
+        }
+    }
+    return changed ? chars.join('') : null;
+}
+
+/**
+ * Persian/Arabic-insensitive substring match against an original text value.
+ * Handles Arabic/Persian letter variants, diacritics, digits, presentation forms,
+ * and word-final ta marbuta (ة ↔ ت) without modifying source texts.
+ */
+export function matchesFolded(originalHaystack: string, rawNeedle: string, caseSensitive = false): boolean {
+    const needle = normalizeTerm(rawNeedle, caseSensitive);
+    if (!needle) return true;
+    const haystack = normalizeTerm(originalHaystack, caseSensitive);
+    if (haystack.includes(needle)) return true;
+    if (mightHaveTaVariant(needle) && hasTaMarbuta(originalHaystack)) {
+        return normalizeTermTaMarbuta(originalHaystack, caseSensitive).includes(needle);
+    }
+    return false;
 }
 
 function isWordChar(char: string | undefined): boolean {
@@ -495,29 +608,29 @@ function metaValue(value: unknown): string {
 function matchesFields(book: BookSummary, fields: SearchQueryField[], caseSensitive: boolean): boolean {
     if (!fields.length) return true;
     const meta = book.frontmatter;
-    const haystack: Record<SearchField, string> = {
-        title: normalizeTerm(metaValue(meta['نام کتاب']) || book.filename, caseSensitive),
-        author: normalizeTerm(metaValue(meta['نویسنده']), caseSensitive),
-        translator: normalizeTerm(metaValue(meta['مترجم']), caseSensitive),
-        section: normalizeTerm(metaValue(meta['بخش']), caseSensitive),
-        tag: normalizeTerm(metaValue(meta['برچسب ها']), caseSensitive),
-        folder: normalizeTerm(book.filename.replace(/\/[^/]*$/, ''), caseSensitive)
+    const rawHaystack: Record<SearchField, string> = {
+        title: metaValue(meta['نام کتاب']) || book.filename,
+        author: metaValue(meta['نویسنده']),
+        translator: metaValue(meta['مترجم']),
+        section: metaValue(meta['بخش']),
+        tag: metaValue(meta['برچسب ها']),
+        folder: book.filename.replace(/\/[^/]*$/, '')
     };
 
     for (const field of fields) {
-        const needle = normalizeTerm(field.value, caseSensitive);
-        if (!needle) continue;
-        const hit = haystack[field.field].includes(needle);
+        if (!normalizeTerm(field.value, caseSensitive)) continue;
+        const hit = matchesFolded(rawHaystack[field.field], field.value, caseSensitive);
         if (field.negative ? hit : !hit) return false;
     }
     return true;
 }
 
-function foldForPresence(value: string, caseSensitive: boolean): string {
+function foldForPresence(value: string, caseSensitive: boolean, taMarbutaAsTa = false): string {
     let output = '';
     let previousSpace = false;
     for (let index = 0; index < value.length; index += 1) {
-        const folded = foldChar(value[index]);
+        const raw = value[index];
+        const folded = taMarbutaAsTa && isTaMarbutaChar(raw) ? 'ت' : foldChar(raw);
         if (!folded) continue;
         const piece = caseSensitive ? folded : folded.toLowerCase();
         for (const unit of piece) {
@@ -542,16 +655,25 @@ function pageHasCandidate(
     requireAll: boolean
 ): boolean {
     const folded = foldForPresence(text, options.caseSensitive);
+    let taFolded: string | null = null;
+    const getTaFolded = (): string => {
+        if (taFolded === null) taFolded = hasTaMarbuta(text) ? foldForPresence(text, options.caseSensitive, true) : '';
+        return taFolded;
+    };
     let found = 0;
     for (const term of terms) {
         let hit = false;
         if (term.regex) {
             if (term.pattern) {
                 const flags = term.pattern.flags.includes('g') ? term.pattern.flags : `${term.pattern.flags}g`;
-                hit = new RegExp(term.pattern.source, flags).test(folded);
+                hit =
+                    new RegExp(term.pattern.source, flags).test(folded) ||
+                    (hasTaMarbuta(text) && new RegExp(term.pattern.source, flags).test(getTaFolded()));
             }
         } else if (term.text) {
-            hit = folded.includes(term.text);
+            hit =
+                folded.includes(term.text) ||
+                (mightHaveTaVariant(term.text) && getTaFolded().includes(term.text));
         }
         if (hit) {
             found += 1;
@@ -638,17 +760,34 @@ export function searchBook(
             if (!plain) continue;
             const normalized = normalizeLine(plain, options.caseSensitive);
             if (!normalized.text) continue;
+            const needsTaView =
+                hasTaMarbuta(plain) &&
+                (negative.some((term) => term.regex || mightHaveTaVariant(term.text)) ||
+                    positive.some((term) => term.regex || mightHaveTaVariant(term.text)));
+            const taText = needsTaView ? taMarbutaView(plain, normalized) : null;
 
-            if (
-                negative.length &&
-                negative.some((term) => collectMatches(normalized.text, term, options, 1).length > 0)
-            ) {
+            const matchTerm = (term: LeafTerm, limit: number): Range[] => {
+                const primary = collectMatches(normalized.text, term, options, limit);
+                if (!taText || (!term.regex && !mightHaveTaVariant(term.text))) return primary;
+                const extra = collectMatches(taText, term, options, limit);
+                if (!extra.length) return primary;
+                if (!primary.length) return extra;
+                const combined = [...primary];
+                for (const range of extra) {
+                    if (combined.some((item) => item.start === range.start && item.end === range.end)) continue;
+                    combined.push(range);
+                    if (combined.length >= limit) break;
+                }
+                return combined.sort((a, b) => a.start - b.start);
+            };
+
+            if (negative.length && negative.some((term) => matchTerm(term, 1).length > 0)) {
                 continue;
             }
 
             const perTerm = new Map<number, Range[]>();
             for (let termIndex = 0; termIndex < positive.length; termIndex += 1) {
-                const ranges = collectMatches(normalized.text, positive[termIndex], options, MAX_MATCHES_PER_TERM_LINE);
+                const ranges = matchTerm(positive[termIndex], MAX_MATCHES_PER_TERM_LINE);
                 if (ranges.length) perTerm.set(termIndex, ranges);
             }
             if (!perTerm.size) continue;
@@ -782,11 +921,11 @@ export function summarize(
 }
 
 const CHAR_VARIANTS: Record<string, string[]> = {
-    'ا': ['ا', 'أ', 'إ', 'آ', 'ٱ'],
-    'ی': ['ی', 'ي', 'ى', 'ئ'],
-    'ک': ['ک', 'ك'],
-    'ه': ['ه', 'ة', 'ۀ'],
-    'و': ['و', 'ؤ'],
+    'ا': ['ا', 'أ', 'إ', 'آ', 'ٱ', 'ٲ', 'ٳ', 'ٵ'],
+    'ی': ['ی', 'ي', 'ى', 'ئ', 'ے', 'ې', 'ێ', 'ۍ', 'ۑ', 'ؠ'],
+    'ک': ['ک', 'ك', 'ڪ', 'ګ', 'ڭ', 'ڬ', 'ڰ'],
+    'ه': ['ه', 'ة', 'ۀ', 'ە', 'ہ', 'ھ', 'ۃ', 'ۂ'],
+    'و': ['و', 'ؤ', 'ۆ', 'ۇ', 'ۉ'],
     '0': ['0', '۰', '٠'],
     '1': ['1', '۱', '١'],
     '2': ['2', '۲', '٢'],
@@ -799,24 +938,37 @@ const CHAR_VARIANTS: Record<string, string[]> = {
     '9': ['9', '۹', '٩']
 };
 
-function charPattern(char: string): string {
+const OPTIONAL_MARKS = '[\\u0610-\\u061A\\u064B-\\u065F\\u0670\\u06D6-\\u06ED\\u0640\\u200E\\u200F\\u202A-\\u202E\\u2066-\\u2069\\u0621\\uFE80]*';
+
+function charPattern(char: string, allowTaMarbuta = false): string {
+    if (allowTaMarbuta && char === 'ت') {
+        return `[تةۃ\\uFE93\\uFE94]${OPTIONAL_MARKS}`;
+    }
     const variants = CHAR_VARIANTS[char];
     const base = variants ? `[${variants.map(escapeRegex).join('')}]` : escapeRegex(char);
-    return `${base}[\\u064B-\\u0652\\u0670\\u0640]*`;
+    return `${base}${OPTIONAL_MARKS}`;
 }
 
-/** Builds a highlight regex for the reader that tolerates Persian letter variants and diacritics. */
+/** Builds a highlight regex for the reader that tolerates Persian/Arabic letter variants, diacritics, and word-final ت/ة. */
 export function buildHighlightPattern(term: string): RegExp | null {
-    const text = term.replace(/[\u200c\u200d]/g, ' ').trim();
+    const text = expandPresentationChar(term).replace(/[\u200c\u200d]/g, ' ').trim();
     if (!text) return null;
-    let source = '';
-    for (const char of text) {
-        if (/\s/.test(char)) {
-            source += '[\\s\\u200c]+';
-            continue;
+    const words = text.split(/\s+/).filter(Boolean);
+    if (!words.length) return null;
+    const wordPatterns = words.map((word) => {
+        const chars = Array.from(word)
+            .map((char) => foldChar(char))
+            .filter(Boolean);
+        if (!chars.length) return '';
+        let out = '';
+        for (let i = 0; i < chars.length; i += 1) {
+            const allowTaMarbuta = chars[i] === 'ت' && i === chars.length - 1 && chars.length >= 3;
+            out += charPattern(chars[i], allowTaMarbuta);
         }
-        source += charPattern(foldChar(char) || char);
-    }
+        return out;
+    }).filter(Boolean);
+    if (!wordPatterns.length) return null;
+    const source = wordPatterns.join('[\\s\\u200c\\u200d]+');
     try {
         return new RegExp(source, 'giu');
     } catch {

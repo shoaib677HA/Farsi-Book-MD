@@ -1029,8 +1029,64 @@ kbd {
 .hero__art {
     position: relative;
     min-height: 175px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+}
+
+.hero__art-stage {
+    position: relative;
+    width: 230px;
+    height: 150px;
     display: grid;
     place-items: center;
+}
+
+.hero__links {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 230px;
+}
+
+.hero-link {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-radius: 11px;
+    border: 1px solid var(--border);
+    background: var(--nav-bg);
+    backdrop-filter: var(--blur);
+    color: var(--text);
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-decoration: none;
+    box-shadow: var(--shadow-sm);
+    transition: var(--trans);
+    white-space: nowrap;
+}
+
+.hero-link svg {
+    color: var(--acc);
+    flex-shrink: 0;
+}
+
+.hero-link:hover {
+    border-color: var(--border-hi);
+    color: var(--acc);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.45);
+}
+
+.hero-link:focus-visible {
+    outline: 2px solid var(--acc);
+    outline-offset: 2px;
 }
 
 .shelf {

@@ -9,7 +9,7 @@ import {
 } from 'react';
 import type { Facets } from '../../lib/filters';
 import { cn, faNumber } from '../../lib/format';
-import { defaultSearchOptions } from '../../lib/search';
+import { defaultSearchOptions, matchesFolded } from '../../lib/search';
 import type {
     BookSummary,
     SearchBookResult,
@@ -182,16 +182,6 @@ function SnippetText({ text, ranges }: { text: string; ranges: SearchSnippet['ra
 
 function scopeLabel(scope: ModalSearchScope): string {
     return SCOPE_OPTIONS.find((item) => item.value === scope)?.label ?? 'همه';
-}
-
-function normalizeLite(value: string): string {
-    return String(value || '')
-        .toLocaleLowerCase('fa')
-        .replace(/[\u064B-\u0652\u0640]/g, '')
-        .replace(/\u200c/g, ' ')
-        .replace(/[يی]/g, 'ی')
-        .replace(/[كک]/g, 'ک')
-        .trim();
 }
 
 export function GlobalSearchModal({
@@ -373,7 +363,7 @@ export function GlobalSearchModal({
         const match = query.match(/(?:^|\s)(نویسنده|مولف|موضوع|بخش|برچسب|تگ|پوشه|قفسه):([^\s"]*)$/);
         if (!match) return null;
         const rawKey = match[1];
-        const partial = normalizeLite(match[2] || '');
+        const partial = (match[2] || '').trim();
         let facetKey: keyof Facets = 'authors';
         let canonical = 'نویسنده:';
         if (rawKey === 'موضوع' || rawKey === 'بخش') {
@@ -387,7 +377,7 @@ export function GlobalSearchModal({
             canonical = 'پوشه:';
         }
         const items = facets[facetKey]
-            .filter((item) => item.value && (!partial || normalizeLite(item.value).includes(partial)))
+            .filter((item) => item.value && (!partial || matchesFolded(item.value, partial)))
             .slice(0, 8);
         if (!items.length) return null;
         return { rawPrefix: `${rawKey}:${match[2] || ''}`, canonical, items };
@@ -413,15 +403,15 @@ export function GlobalSearchModal({
 
     // Client-side narrow filter inside full-text results + snippet kind filter
     const filteredResults = useMemo<SearchBookResult[]>(() => {
-        const needle = normalizeLite(resultFilter);
+        const needle = resultFilter.trim();
         const list: SearchBookResult[] = [];
         for (const result of outcome.results) {
             const bookMatchesNeedle =
                 !needle ||
-                normalizeLite(result.title).includes(needle) ||
-                normalizeLite(result.author).includes(needle) ||
-                normalizeLite(result.section).includes(needle) ||
-                normalizeLite(result.folder).includes(needle);
+                matchesFolded(result.title, needle) ||
+                matchesFolded(result.author, needle) ||
+                matchesFolded(result.section, needle) ||
+                matchesFolded(result.folder, needle);
 
             const pages: SearchPageHit[] = [];
             for (const page of result.pages) {
@@ -429,9 +419,9 @@ export function GlobalSearchModal({
                     if (kindFilter !== 'all' && snippet.kind !== kindFilter) return false;
                     if (needle && !bookMatchesNeedle) {
                         return (
-                            normalizeLite(snippet.text).includes(needle) ||
-                            normalizeLite(page.heading).includes(needle) ||
-                            normalizeLite(page.pageLabel).includes(needle)
+                            matchesFolded(snippet.text, needle) ||
+                            matchesFolded(page.heading, needle) ||
+                            matchesFolded(page.pageLabel, needle)
                         );
                     }
                     return true;
@@ -897,7 +887,7 @@ export function GlobalSearchModal({
 
                     <div className="gsearch-summary">
                         {!hasQuery ? (
-                            <span>جست‌وجو در نام، مشخصات، متن و پاورقی‌های کتاب‌ها</span>
+                            <span>تطبیق خودکار فارسی و عربی فعال است</span>
                         ) : contentActive && loading && !outcome.results.length ? (
                             <span>
                                 در حال بررسی {faNumber(outcome.scanned)} از {faNumber(outcome.candidates)} کتاب…

@@ -1,5 +1,6 @@
 import type { BookSummary, LibraryFilters } from '../types';
 import { relativeFolder } from './format';
+import { hasTaMarbuta, normalizeTerm, normalizeTermTaMarbuta } from './search';
 
 export const emptyFilters: LibraryFilters = {
     query: '',
@@ -14,34 +15,47 @@ export const emptyFilters: LibraryFilters = {
 };
 
 export function normalizeText(value: string): string {
-    return String(value || '')
-        .toLocaleLowerCase('fa')
-        .replace(/[\u064B-\u0652\u0640]/g, '')
-        .replace(/\u200c/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
+    return normalizeTerm(String(value || ''));
 }
 
+const FINAL_TA_RE = /[\p{L}\p{N}]{2}ت(?=$|\s)/u;
 const haystackCache = new WeakMap<BookSummary, string>();
+const taHaystackCache = new WeakMap<BookSummary, string>();
 const tagCache = new WeakMap<BookSummary, string[]>();
 
-/** Normalized metadata text, computed once per book instead of per keystroke. */
-function haystackOf(book: BookSummary): string {
-    const cached = haystackCache.get(book);
-    if (cached !== undefined) return cached;
+function rawMetadataOf(book: BookSummary): string[] {
     const meta = book.frontmatter;
-    const haystack = [
+    return [
         meta['نام کتاب'],
         meta['نویسنده'],
         meta['مترجم'],
         meta['بخش'],
         ...(Array.isArray(meta['برچسب ها']) ? meta['برچسب ها'] : []),
         book.filename
-    ]
-        .map((value) => normalizeText(String(value ?? '')))
+    ].map((value) => String(value ?? ''));
+}
+
+/** Normalized metadata text, computed once per book instead of per keystroke. */
+function haystackOf(book: BookSummary): string {
+    const cached = haystackCache.get(book);
+    if (cached !== undefined) return cached;
+    const haystack = rawMetadataOf(book)
+        .map((value) => normalizeText(value))
         .join(' \u0000 ');
     haystackCache.set(book, haystack);
     return haystack;
+}
+
+/** Ta-marbuta-as-ت metadata view, computed lazily only for books containing `ة`. */
+function taHaystackOf(book: BookSummary): string {
+    const cached = taHaystackCache.get(book);
+    if (cached !== undefined) return cached;
+    const parts = rawMetadataOf(book);
+    const taHaystack = parts.some((value) => hasTaMarbuta(value))
+        ? parts.map((value) => normalizeTermTaMarbuta(value)).join(' \u0000 ')
+        : '';
+    taHaystackCache.set(book, taHaystack);
+    return taHaystack;
 }
 
 function normalizedTagsOf(book: BookSummary): string[] {
@@ -55,7 +69,12 @@ function normalizedTagsOf(book: BookSummary): string[] {
 export function matchesQuery(book: BookSummary, query: string): boolean {
     const needle = normalizeText(query);
     if (!needle) return true;
-    return haystackOf(book).includes(needle);
+    if (haystackOf(book).includes(needle)) return true;
+    if (FINAL_TA_RE.test(needle)) {
+        const taHay = taHaystackOf(book);
+        if (taHay && taHay.includes(needle)) return true;
+    }
+    return false;
 }
 
 export function applyFilters(books: BookSummary[], filters: LibraryFilters): BookSummary[] {

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { api } from '../../lib/api';
 import { cn, faNumber } from '../../lib/format';
+import { matchesFolded } from '../../lib/search';
 import type {
     BookHighlight,
     BookStudyRecord,
@@ -69,7 +70,7 @@ export function NotesLibraryView({
     }, [records]);
 
     const filteredGroups = useMemo(() => {
-        const q = query.trim().toLocaleLowerCase('fa');
+        const q = query.trim();
         return booksWithStudy
             .filter((rec) => bookFilter === 'all' || rec.filename === bookFilter)
             .map((rec) => {
@@ -82,19 +83,19 @@ export function NotesLibraryView({
                     if (notesOnly && !hl.note.trim()) return false;
                     if (!q) return true;
                     return (
-                        hl.quote.toLocaleLowerCase('fa').includes(q) ||
-                        hl.note.toLocaleLowerCase('fa').includes(q) ||
-                        title.toLocaleLowerCase('fa').includes(q) ||
-                        author.toLocaleLowerCase('fa').includes(q)
+                        matchesFolded(hl.quote, q) ||
+                        matchesFolded(hl.note, q) ||
+                        matchesFolded(title, q) ||
+                        matchesFolded(author, q)
                     );
                 });
 
                 const bookmarks = (rec.bookmarks || []).filter((bm) => {
                     if (!q) return true;
                     return (
-                        bm.label.toLocaleLowerCase('fa').includes(q) ||
-                        bm.pageLabel.toLocaleLowerCase('fa').includes(q) ||
-                        title.toLocaleLowerCase('fa').includes(q)
+                        matchesFolded(bm.label, q) ||
+                        matchesFolded(bm.pageLabel, q) ||
+                        matchesFolded(title, q)
                     );
                 });
 

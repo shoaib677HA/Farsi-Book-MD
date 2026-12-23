@@ -35,6 +35,14 @@ export function Footer({ onReport, onBatch, onBackups, onTop }: FooterProps) {
                     <button type="button" onClick={onBackups}>
                         <Icon name="shield" size={14} /> نسخه‌های پشتیبان
                     </button>
+                    <a
+                        href="https://t.me/shamelafarsi"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="https://t.me/shamelafarsi"
+                    >
+                        <Icon name="send" size={14} /> کانال تلگرام کتابخانه
+                    </a>
                     <button type="button" onClick={onTop}>
                         <Icon name="arrowUp" size={14} /> بازگشت به بالا
                     </button>
