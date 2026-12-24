@@ -3,7 +3,7 @@ import { api } from '../../lib/api';
 import { extractHeadingsFromMarkdown, matchChapterToHeading } from '../../lib/audioMatch';
 import { cn, faNumber, formatClockTime } from '../../lib/format';
 import { buildHighlightPattern, foldChar, matchesFolded, normalizeTerm } from '../../lib/search';
-import { parseBookPages } from '../../lib/markdown';
+import { renderRawPageHtml, splitRawBookPages, type RawBookPage } from '../../lib/markdown';
 import type {
     AudiobookSummary,
     BilingualDisplayMode,
@@ -89,6 +89,8 @@ interface TocItem {
     id: string;
     level: number;
     text: string;
+    pageIndex: number;
+    localIndex: number;
 }
 
 interface TocNode extends TocItem {
@@ -199,6 +201,9 @@ const READER_BILINGUAL_MODES: { value: BilingualDisplayMode; label: string; hint
 ];
 
 const LARGE_BOOK_PAGE_THRESHOLD = 80;
+const VIRTUAL_WINDOW_THRESHOLD = 40;
+const VIRTUAL_WINDOW_BUFFER = 10;
+const VIRTUAL_WINDOW_SHIFT = 5;
 
 function prefersReducedMotion(): boolean {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
@@ -287,15 +292,69 @@ function loadReadingMode(): ReadingMode {
     }
 }
 
-function countWordsInHtml(html: string): number {
-    const plain = html
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/&[a-z#0-9]+;/gi, ' ')
-        .trim();
-    if (!plain) return 0;
-    return plain.split(/\s+/).length;
+function stripInlineMarkdownForToc(raw: string, bilingualDisplay: BilingualDisplayMode): string {
+    const origMatch = raw.match(/<span[^>]*class=["'][^"']*\bbi-orig\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const transMatch = raw.match(/<span[^>]*class=["'][^"']*\bbi-trans\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const clean = (value: string) =>
+        value
+            .replace(/<[^>]+>/g, '')
+            .replace(/[*_`~]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    if (origMatch || transMatch) {
+        const orig = origMatch ? clean(origMatch[1]) : '';
+        const trans = transMatch ? clean(transMatch[1]) : '';
+        if (bilingualDisplay === 'translated') return trans || orig;
+        if (bilingualDisplay === 'original') return orig || trans;
+        return [orig, trans].filter(Boolean).join(' — ');
+    }
+    return clean(raw);
+}
+
+function extractTocFromRawPages(
+    pages: RawBookPage[],
+    bilingualDisplay: BilingualDisplayMode
+): TocItem[] {
+    const items: TocItem[] = [];
+    for (let p = 0; p < pages.length; p += 1) {
+        const page = pages[p];
+        const lines = page.body.split('\n');
+        let localIndex = 0;
+        let inCodeFence = false;
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i].trimStart();
+            if (line.startsWith('```') || line.startsWith('~~~')) {
+                inCodeFence = !inCodeFence;
+                continue;
+            }
+            if (inCodeFence || line.charCodeAt(0) !== 35) continue;
+            const match = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+            if (!match) continue;
+            const index = items.length;
+            const text = stripInlineMarkdownForToc(match[2], bilingualDisplay);
+            items.push({
+                id: `reader-sec-${index}`,
+                level: match[1].length,
+                text: text || `بخش ${index + 1}`,
+                pageIndex: page.index,
+                localIndex
+            });
+            localIndex += 1;
+        }
+    }
+    return items;
+}
+
+function readSavedPageIndex(positionKey: string, serverPageIndex?: number): number {
+    if (typeof serverPageIndex === 'number' && serverPageIndex > 0) return serverPageIndex;
+    try {
+        const raw = localStorage.getItem(positionKey);
+        if (!raw || !raw.trim().startsWith('{')) return 0;
+        const parsed = JSON.parse(raw) as { pageIndex?: number };
+        return typeof parsed.pageIndex === 'number' && parsed.pageIndex > 0 ? parsed.pageIndex : 0;
+    } catch {
+        return 0;
+    }
 }
 
 function formatRemainingMinutes(words: number): string {
@@ -482,12 +541,41 @@ function applyHighlightToMap(
     return slices.length > 0;
 }
 
+interface RenderedBookPageProps {
+    page: RawBookPage;
+    title: string;
+}
+
+const RenderedBookPage = memo(function RenderedBookPage({ page, title }: RenderedBookPageProps) {
+    const html = useMemo(() => renderRawPageHtml(page), [page]);
+    const label = page.marker || `صفحهٔ ${faNumber(page.index + 1)}`;
+    return (
+        <section
+            className="book-page"
+            data-index={page.index}
+            data-label={label}
+        >
+            <header className="book-page__head">
+                <span>{title}</span>
+                <em>{label}</em>
+            </header>
+            <div className="book-page__body" dangerouslySetInnerHTML={{ __html: html }} />
+            {page.marker ? (
+                <footer className="book-page__foot">
+                    <Icon name="book" size={13} /> {page.marker}
+                </footer>
+            ) : null}
+        </section>
+    );
+});
+
 interface BookPagesListProps {
-    pages: ReturnType<typeof parseBookPages>;
+    pages: RawBookPage[];
     title: string;
     largeBook: boolean;
     readingMode: ReadingMode;
     pagedIndex: number;
+    windowRange: [number, number] | null;
 }
 
 const BookPagesList = memo(function BookPagesList({
@@ -495,7 +583,8 @@ const BookPagesList = memo(function BookPagesList({
     title,
     largeBook,
     readingMode,
-    pagedIndex
+    pagedIndex,
+    windowRange
 }: BookPagesListProps) {
     const renderedPages =
         readingMode === 'paged' && pages.length
@@ -511,26 +600,24 @@ const BookPagesList = memo(function BookPagesList({
             )}
         >
             {renderedPages.map((page) => {
-                const label = page.marker || `صفحهٔ ${faNumber(page.index + 1)}`;
-                return (
-                    <section
-                        className="book-page"
-                        key={page.index}
-                        data-index={page.index}
-                        data-label={label}
-                    >
-                        <header className="book-page__head">
-                            <span>{title}</span>
-                            <em>{label}</em>
-                        </header>
-                        <div className="book-page__body" dangerouslySetInnerHTML={{ __html: page.html }} />
-                        {page.marker ? (
-                            <footer className="book-page__foot">
-                                <Icon name="book" size={13} /> {page.marker}
-                            </footer>
-                        ) : null}
-                    </section>
-                );
+                const inWindow =
+                    readingMode === 'paged' ||
+                    !windowRange ||
+                    (page.index >= windowRange[0] && page.index <= windowRange[1]);
+                if (!inWindow) {
+                    const label = page.marker || `صفحهٔ ${faNumber(page.index + 1)}`;
+                    return (
+                        <section
+                            className="book-page is-placeholder"
+                            key={page.index}
+                            data-index={page.index}
+                            data-label={label}
+                            style={{ minHeight: page.estimatedHeight }}
+                            aria-hidden="true"
+                        />
+                    );
+                }
+                return <RenderedBookPage key={page.index} page={page} title={title} />;
             })}
         </div>
     );
@@ -573,7 +660,7 @@ export function Reader({
     onOpenLinkedAudio,
     notify
 }: ReaderProps) {
-    const pages = useMemo(() => parseBookPages(content), [content]);
+    const pages = useMemo(() => splitRawBookPages(content), [content]);
     const isLargeBook = pages.length > LARGE_BOOK_PAGE_THRESHOLD;
     const hasBilingual = useMemo(() => content.includes('bi-orig'), [content]);
     const title = book.frontmatter['نام کتاب'] || book.filename;
@@ -581,17 +668,21 @@ export function Reader({
     const read = meta['خوانده شده'] === true;
 
     const pageWordStats = useMemo(() => {
-        const counts = pages.map((page) => countWordsInHtml(page.html));
+        const counts = pages.map((page) => page.wordCount);
         const cumulative: number[] = [];
         let total = 0;
-        for (const c of counts) {
+        for (let i = 0; i < counts.length; i += 1) {
             cumulative.push(total);
-            total += c;
+            total += counts[i];
         }
         return { counts, cumulative, total };
     }, [pages]);
 
     const markdownHeadings = useMemo(() => extractHeadingsFromMarkdown(content), [content]);
+    const toc = useMemo(
+        () => extractTocFromRawPages(pages, bilingualDisplay),
+        [pages, bilingualDisplay]
+    );
 
     const overlayRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -634,7 +725,6 @@ export function Reader({
     const positionKey = `md-library:position:${book.filename}`;
     const bookmarkKey = `md-library:bookmark:${book.filename}`;
 
-    const [toc, setToc] = useState<TocItem[]>([]);
     const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
     const [activeSection, setActiveSection] = useState(-1);
     const [sidebarTab, setSidebarTab] = useState<'toc' | 'bookmarks' | 'notes'>('toc');
@@ -647,7 +737,27 @@ export function Reader({
     const [typo, setTypo] = useState<ReaderTypography>(loadReaderTypo);
     const [typoOpen, setTypoOpen] = useState(false);
     const [readingMode, setReadingMode] = useState<ReadingMode>(loadReadingMode);
-    const [pagedIndex, setPagedIndex] = useState(0);
+    const [pagedIndex, setPagedIndex] = useState(() =>
+        typeof initialTarget?.pageIndex === 'number'
+            ? initialTarget.pageIndex
+            : readSavedPageIndex(positionKey, studyRecord?.position?.pageIndex)
+    );
+    const [windowCenter, setWindowCenter] = useState(() =>
+        typeof initialTarget?.pageIndex === 'number'
+            ? initialTarget.pageIndex
+            : readSavedPageIndex(positionKey, studyRecord?.position?.pageIndex)
+    );
+    const windowCenterRef = useRef(windowCenter);
+    windowCenterRef.current = windowCenter;
+    const isWindowed = readingMode === 'scroll' && pages.length > VIRTUAL_WINDOW_THRESHOLD;
+    const windowRange = useMemo<[number, number] | null>(() => {
+        if (!isWindowed) return null;
+        const clamped = Math.min(Math.max(0, pages.length - 1), Math.max(0, windowCenter));
+        return [
+            Math.max(0, clamped - VIRTUAL_WINDOW_BUFFER),
+            Math.min(pages.length - 1, clamped + VIRTUAL_WINDOW_BUFFER)
+        ];
+    }, [isWindowed, pages.length, windowCenter]);
     const [audioBarOpen, setAudioBarOpen] = useState(() => Boolean(isAudioPlaying));
     const [focusMode, setFocusMode] = useState(false);
     const [fullscreen, setFullscreen] = useState(false);
@@ -1015,6 +1125,10 @@ export function Reader({
         } else if (pendingJumpRef.current) {
             const target = pendingJumpRef.current;
             pendingJumpRef.current = null;
+            if (isWindowed && Math.abs(target.pageIndex - windowCenterRef.current) >= VIRTUAL_WINDOW_SHIFT) {
+                windowCenterRef.current = target.pageIndex;
+                setWindowCenter(target.pageIndex);
+            }
             requestAnimationFrame(() => {
                 rebuildOffsetCache();
                 const pageEl = pageElsRef.current[target.pageIndex];
@@ -1023,7 +1137,12 @@ export function Reader({
                 }
             });
         }
-    }, [readingMode, pagedIndex, syncScrollVisuals, rebuildOffsetCache, scrollToElement]);
+    }, [readingMode, pagedIndex, isWindowed, syncScrollVisuals, rebuildOffsetCache, scrollToElement]);
+
+    useEffect(() => {
+        setCollapsed(collapseDeeperLevels(buildTocTree(toc)));
+        setActiveSection(-1);
+    }, [toc]);
 
     useLayoutEffect(() => {
         const container = contentRef.current;
@@ -1031,41 +1150,39 @@ export function Reader({
         const pageEls = Array.from(container.querySelectorAll<HTMLElement>('.book-page'));
         const headings = Array.from(
             container.querySelectorAll<HTMLElement>(
-                '.book-page__body h1, .book-page__body h2, .book-page__body h3, .book-page__body h4, .book-page__body h5, .book-page__body h6'
+                '.book-page:not(.is-placeholder) .book-page__body h1, .book-page:not(.is-placeholder) .book-page__body h2, .book-page:not(.is-placeholder) .book-page__body h3, .book-page:not(.is-placeholder) .book-page__body h4, .book-page:not(.is-placeholder) .book-page__body h5, .book-page:not(.is-placeholder) .book-page__body h6'
             )
         );
-        const items: TocItem[] = headings.map((heading, index) => {
-            const id = `reader-sec-${index}`;
-            heading.id = id;
-            const orig = heading.querySelector('.bi-orig')?.textContent?.trim() || '';
-            const trans = heading.querySelector('.bi-trans')?.textContent?.trim() || '';
-            let text = '';
-            if (orig || trans) {
-                if (bilingualDisplay === 'translated') text = trans || orig;
-                else if (bilingualDisplay === 'original') text = orig || trans;
-                else text = [orig, trans].filter(Boolean).join(' — ');
-            } else {
-                text = (heading.textContent || '').trim();
+        // Map visible headings to their exact TOC ids so active-section tracking works inside the window
+        if (toc.length && headings.length) {
+            const tocByPage = new Map<number, TocItem[]>();
+            for (const item of toc) {
+                const list = tocByPage.get(item.pageIndex);
+                if (list) list.push(item);
+                else tocByPage.set(item.pageIndex, [item]);
             }
-            return {
-                id,
-                level: Number(heading.tagName[1]) || 2,
-                text: text || `بخش ${index + 1}`
-            };
-        });
+            const pageSeen = new Map<number, number>();
+            for (const heading of headings) {
+                const pageEl = heading.closest('.book-page') as HTMLElement | null;
+                const pageIdx = Number(pageEl?.dataset.index ?? -1);
+                const localIdx = pageSeen.get(pageIdx) ?? 0;
+                pageSeen.set(pageIdx, localIdx + 1);
+                const entry = tocByPage.get(pageIdx)?.[localIdx];
+                if (entry && heading.id !== entry.id) {
+                    heading.id = entry.id;
+                }
+            }
+        }
         pageElsRef.current = pageEls;
         headingElsRef.current = headings;
         offsetsDirtyRef.current = true;
         rebuildOffsetCache();
-        setToc(items);
-        setCollapsed(collapseDeeperLevels(buildTocTree(items)));
-        setActiveSection(-1);
         syncScrollVisuals(
             container.scrollTop,
             Math.max(0, container.scrollHeight - container.clientHeight),
             pageIndexRef.current
         );
-    }, [pages, bilingualDisplay, rebuildOffsetCache, syncScrollVisuals]);
+    }, [pages, toc, windowRange, readingMode, pagedIndex, rebuildOffsetCache, syncScrollVisuals]);
 
     // Invalidate cached layout offsets when text reflows (resize, zoom, split-pane, sidebar).
     useEffect(() => {
@@ -1148,13 +1265,24 @@ export function Reader({
                 : Math.max(0, findActiveOffsetIndex(pageOffsetsRef.current, scrollTop + 140));
         pageIndexRef.current = pageIdx;
 
+        if (isWindowed && Math.abs(pageIdx - windowCenterRef.current) >= VIRTUAL_WINDOW_SHIFT) {
+            windowCenterRef.current = pageIdx;
+            setWindowCenter(pageIdx);
+        }
+
         syncScrollVisuals(scrollTop, max, pageIdx);
 
         if (headingOffsetsRef.current.length) {
             const current = findActiveOffsetIndex(headingOffsetsRef.current, scrollTop + 100);
-            if (current >= 0 && current !== activeSectionRef.current) {
-                activeSectionRef.current = current;
-                setActiveSection(current);
+            if (current >= 0 && headingElsRef.current[current]) {
+                const headingId = headingElsRef.current[current].id;
+                const matchedIdx = headingId.startsWith('reader-sec-')
+                    ? Number(headingId.slice(11))
+                    : current;
+                if (Number.isFinite(matchedIdx) && matchedIdx >= 0 && matchedIdx !== activeSectionRef.current) {
+                    activeSectionRef.current = matchedIdx;
+                    setActiveSection(matchedIdx);
+                }
             }
         }
 
@@ -1179,7 +1307,7 @@ export function Reader({
                 progress: progressRef.current
             });
         }
-    }, [rebuildOffsetCache, syncScrollVisuals, readingMode, pagedIndex]);
+    }, [rebuildOffsetCache, syncScrollVisuals, readingMode, pagedIndex, isWindowed]);
 
     useEffect(() => {
         const container = contentRef.current;
@@ -1401,6 +1529,11 @@ export function Reader({
             goToPagedIndex(initialTarget.pageIndex);
             return;
         }
+        if (isWindowed && windowRange && (initialTarget.pageIndex < windowRange[0] || initialTarget.pageIndex > windowRange[1])) {
+            windowCenterRef.current = initialTarget.pageIndex;
+            setWindowCenter(initialTarget.pageIndex);
+            return;
+        }
         const timer = setTimeout(() => {
             const container = contentRef.current;
             if (!container) return;
@@ -1450,7 +1583,7 @@ export function Reader({
             setTimeout(() => pageEl.classList.remove('flash'), 2400);
         }, 420);
         return () => clearTimeout(timer);
-    }, [initialTarget, goToMark, scrollToElement, readingMode, pagedIndex, goToPagedIndex]);
+    }, [initialTarget, goToMark, scrollToElement, readingMode, pagedIndex, goToPagedIndex, isWindowed, windowRange]);
 
     const tocTree = useMemo(() => buildTocTree(toc), [toc]);
 
@@ -1484,26 +1617,50 @@ export function Reader({
 
     const scrollToSection = useCallback(
         (index: number) => {
+            const item = toc[index];
+            if (!item) return;
             if (readingMode === 'paged') {
-                const headingRef = markdownHeadings[index];
-                if (headingRef) {
-                    goToPagedIndex(headingRef.pageIndex);
-                    activeSectionRef.current = index;
-                    setActiveSection(index);
-                    requestAnimationFrame(() => {
-                        const target = document.getElementById(`reader-sec-${index}`);
-                        if (target) scrollToElement(target, { offset: 24 });
-                    });
-                    return;
-                }
+                goToPagedIndex(item.pageIndex);
+                activeSectionRef.current = index;
+                setActiveSection(index);
+                requestAnimationFrame(() => {
+                    const target = document.getElementById(item.id);
+                    if (target) scrollToElement(target, { offset: 24 });
+                });
+                return;
             }
-            const target = headingElsRef.current[index] || (toc[index] ? document.getElementById(toc[index].id) : null);
+            if (isWindowed && windowRange && (item.pageIndex < windowRange[0] || item.pageIndex > windowRange[1])) {
+                windowCenterRef.current = item.pageIndex;
+                setWindowCenter(item.pageIndex);
+                activeSectionRef.current = index;
+                setActiveSection(index);
+                setTimeout(() => {
+                    const pageEl = contentRef.current?.querySelector<HTMLElement>(
+                        `.book-page[data-index="${item.pageIndex}"]`
+                    );
+                    const target =
+                        document.getElementById(item.id) ||
+                        pageEl?.querySelectorAll<HTMLElement>('.book-page__body h1, .book-page__body h2, .book-page__body h3, .book-page__body h4, .book-page__body h5, .book-page__body h6')[item.localIndex] ||
+                        pageEl ||
+                        null;
+                    if (target) scrollToElement(target, { offset: 24, instant: true });
+                }, 40);
+                return;
+            }
+            const pageEl = contentRef.current?.querySelector<HTMLElement>(
+                `.book-page[data-index="${item.pageIndex}"]`
+            );
+            const target =
+                document.getElementById(item.id) ||
+                pageEl?.querySelectorAll<HTMLElement>('.book-page__body h1, .book-page__body h2, .book-page__body h3, .book-page__body h4, .book-page__body h5, .book-page__body h6')[item.localIndex] ||
+                pageEl ||
+                null;
             if (!target) return;
             scrollToElement(target, { offset: 24 });
             activeSectionRef.current = index;
             setActiveSection(index);
         },
-        [toc, scrollToElement, readingMode, markdownHeadings, goToPagedIndex]
+        [toc, scrollToElement, readingMode, goToPagedIndex, isWindowed, windowRange]
     );
 
     const scrollToTop = useCallback(() => {
@@ -1511,18 +1668,27 @@ export function Reader({
             goToPagedIndex(0);
             return;
         }
+        if (isWindowed && windowCenterRef.current > VIRTUAL_WINDOW_BUFFER) {
+            windowCenterRef.current = 0;
+            setWindowCenter(0);
+        }
         smoothScrollTo(0);
-    }, [smoothScrollTo, readingMode, goToPagedIndex]);
+    }, [smoothScrollTo, readingMode, goToPagedIndex, isWindowed]);
 
     const scrollToBottom = useCallback(() => {
         if (readingMode === 'paged') {
             goToPagedIndex(pages.length - 1);
             return;
         }
+        if (isWindowed && windowCenterRef.current < pages.length - 1 - VIRTUAL_WINDOW_BUFFER) {
+            const last = Math.max(0, pages.length - 1);
+            windowCenterRef.current = last;
+            setWindowCenter(last);
+        }
         const container = contentRef.current;
         if (!container) return;
         smoothScrollTo(Math.max(0, container.scrollHeight - container.clientHeight));
-    }, [smoothScrollTo, readingMode, goToPagedIndex, pages.length]);
+    }, [smoothScrollTo, readingMode, goToPagedIndex, pages.length, isWindowed]);
 
     const syncAudioChapterToReader = useCallback(() => {
         if (!linkedAudio) return;
@@ -1587,7 +1753,9 @@ export function Reader({
                 );
                 if (prevPage) candidateScopes.push(prevPage);
                 if (nextPage) candidateScopes.push(nextPage);
-                candidateScopes.push(container);
+                if (!isLargeBook && !isWindowed) {
+                    candidateScopes.push(container);
+                }
             }
 
             let painted = false;
@@ -1603,7 +1771,7 @@ export function Reader({
                 if (painted) break;
             }
         }
-    }, [bookHighlights, pages, bilingualDisplay, readingMode, pagedIndex]);
+    }, [bookHighlights, pages, bilingualDisplay, readingMode, pagedIndex, isLargeBook, isWindowed, windowRange]);
 
     // Load available speechSynthesis voices for offline TTS
     useEffect(() => {
@@ -1868,6 +2036,10 @@ export function Reader({
         }
         const container = contentRef.current;
         if (!container) return;
+        if (isWindowed && windowRange && (pageIndex < windowRange[0] || pageIndex > windowRange[1])) {
+            windowCenterRef.current = pageIndex;
+            setWindowCenter(pageIndex);
+        }
         if (typeof scrollTop === 'number' && scrollTop > 0) {
             smoothScrollTo(scrollTop);
             return;
@@ -3110,6 +3282,7 @@ export function Reader({
                                 largeBook={isLargeBook}
                                 readingMode={readingMode}
                                 pagedIndex={pagedIndex}
+                                windowRange={windowRange}
                             />
                         </div>
                         {readingMode === 'paged' && pages.length > 1 ? (

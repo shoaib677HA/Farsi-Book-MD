@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { parseBookPages } from '../../lib/markdown';
+import { renderRawPageHtml, splitRawBookPages } from '../../lib/markdown';
 import { faNumber } from '../../lib/format';
 import { Icon } from '../icons';
 import { Button, IconButton } from '../ui/Controls';
@@ -24,7 +24,9 @@ export function ReaderInlineEditor({
     const dirty = draft !== initialContent;
     const previewPages = useMemo(() => {
         if (!showPreview) return [];
-        return parseBookPages(draft).slice(0, 6);
+        return splitRawBookPages(draft)
+            .slice(0, 6)
+            .map((page) => ({ index: page.index, html: renderRawPageHtml(page) }));
     }, [draft, showPreview]);
 
     const insertSnippet = (before: string, after = '', placeholder = '') => {

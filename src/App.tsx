@@ -186,7 +186,7 @@ export default function App() {
     // to half-written words.
     useEffect(() => {
         if (searchQuery === settledQuery) return;
-        const delay = searchQuery.trim() ? 450 : 0;
+        const delay = searchQuery.trim() ? 260 : 0;
         const timer = setTimeout(() => setSettledQuery(searchQuery), delay);
         return () => clearTimeout(timer);
     }, [searchQuery, settledQuery]);
@@ -289,7 +289,11 @@ export default function App() {
                     } else if (event.type === 'progress') {
                         scanned = event.scanned;
                         candidateCount = event.candidates;
-                        publish(true);
+                        setSearchOutcome((current) =>
+                            current.scanned === scanned && current.candidates === candidateCount
+                                ? current
+                                : { ...current, scanned, candidates: candidateCount, tookMs: performance.now() - started }
+                        );
                     } else if (event.type === 'results') {
                         scanned = event.scanned;
                         candidateCount = event.candidates;

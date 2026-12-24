@@ -538,12 +538,32 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/books/content' && req.method === 'GET') {
-        const book = await readBookContent(url.searchParams.get('filename'));
+        const requested = url.searchParams.get('filename');
+        const directPath = typeof requested === 'string' ? resolveBookPath(requested.replace(/\\/g, '/')) : null;
+        if (directPath) {
+            try {
+                const stat = await fs.promises.stat(directPath);
+                if (stat.isFile()) {
+                    const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+                    if (req.headers['if-none-match'] === etag) {
+                        res.writeHead(304, { ETag: etag, 'Cache-Control': 'private, max-age=0, must-revalidate' });
+                        res.end();
+                        return true;
+                    }
+                }
+            } catch {
+                // Fall through to readBookContent (handles moved files and 404s)
+            }
+        }
+        const book = await readBookContent(requested);
         if (!book) {
             sendJson(res, 404, { error: 'کتاب پیدا نشد.' });
             return true;
         }
-        sendJson(res, 200, book);
+        sendJsonCached(req, res, 200, book, {
+            etag: `W/"${book.revision}"`,
+            cacheControl: 'private, max-age=0, must-revalidate'
+        });
         return true;
     }
 

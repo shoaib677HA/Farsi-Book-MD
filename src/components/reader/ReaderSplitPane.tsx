@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../lib/api';
 import { cn, faNumber } from '../../lib/format';
-import { parseBookPages, type BookPage } from '../../lib/markdown';
+import { renderRawPageHtml, splitRawBookPages, type RawBookPage } from '../../lib/markdown';
 import type { BookHighlight, BookSummary, HighlightColor } from '../../types';
 import { Icon } from '../icons';
 import { Button, IconButton } from '../ui/Controls';
@@ -19,7 +19,7 @@ interface ReaderSplitPaneProps {
     mode: CompanionMode;
     onModeChange: (mode: CompanionMode) => void;
     currentBook: BookSummary;
-    currentPages: BookPage[];
+    currentPages: RawBookPage[];
     libraryBooks: BookSummary[];
     initialCompanionBook?: string | null;
     highlights: BookHighlight[];
@@ -96,10 +96,14 @@ export function ReaderSplitPane({
     const companionPages = useMemo(() => {
         if (selectedBookName === currentBook.filename) return currentPages;
         if (!companionContent) return [];
-        return parseBookPages(companionContent);
+        return splitRawBookPages(companionContent);
     }, [selectedBookName, currentBook.filename, currentPages, companionContent]);
 
     const activeCompanionPage = companionPages[Math.min(selectedPageIdx, Math.max(0, companionPages.length - 1))];
+    const activeCompanionHtml = useMemo(
+        () => (activeCompanionPage ? renderRawPageHtml(activeCompanionPage) : ''),
+        [activeCompanionPage]
+    );
 
     const filteredHighlights = useMemo(() => {
         const q = noteFilter.trim().toLowerCase();
@@ -303,7 +307,7 @@ export function ReaderSplitPane({
                                 ) : null}
                                 <div
                                     className="book-page__body"
-                                    dangerouslySetInnerHTML={{ __html: activeCompanionPage.html }}
+                                    dangerouslySetInnerHTML={{ __html: activeCompanionHtml }}
                                 />
                             </article>
                         ) : (

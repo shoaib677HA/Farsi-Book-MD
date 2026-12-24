@@ -24,7 +24,9 @@ import type { BookSummary as SearchBookSummary, SearchBookResult, SearchOptions 
  * as newline-delimited JSON so hits appear while the search is still running.
  */
 
-const SEND_INTERVAL_MS = 220;
+const SEND_INTERVAL_MS = 180;
+const SEARCH_READ_CONCURRENCY = 4;
+const YIELD_INTERVAL_MS = 16;
 
 const DEFAULT_OPTIONS: SearchOptions = {
     mode: 'phrase',
@@ -83,10 +85,11 @@ function contentMayMatch(
     // Typo-tolerant matching and empty term text cannot be gated cheaply.
     if (fuzzy > 0) return true;
 
-    // Most hits appear literally in the text, so a case-insensitive substring
-    // test settles them without folding a single character. Only the terms that
-    // were not found literally need the (more expensive) folded comparison.
-    const lower = content.toLowerCase();
+    // Most Persian/Arabic hits appear literally in the text without needing a
+    // full lowercased or folded copy of a multi-megabyte book. Check the raw
+    // string first, then fall back to lowercase only when ASCII letters exist.
+    const hasAsciiNeedle = terms.some((term) => !term.regex && /[a-z]/i.test(term.text));
+    const directHaystack = hasAsciiNeedle ? content.toLowerCase() : content;
     const unresolved: typeof terms = [];
     let anyHit = false;
     for (const term of terms) {
@@ -96,7 +99,7 @@ function contentMayMatch(
         }
         const needle = term.text;
         if (!needle) continue;
-        if (lower.includes(needle)) {
+        if (directHaystack.includes(needle)) {
             anyHit = true;
             if (!requireAll) return true;
         } else {
@@ -249,30 +252,52 @@ export async function streamLibrarySearch(
         });
     };
 
-    for (const book of queue) {
-        if (closed || res.writableEnded || res.destroyed) return;
-        scanned += 1;
-        try {
-            const filePath = path.resolve(getLibraryDir(), ...book.filename.split('/'));
-            const content = await fs.promises.readFile(filePath, 'utf8');
-            if (contentMayMatch(content, positive, requireAll, options.fuzzy)) {
-                const result = searchBook(
-                    book as unknown as SearchBookSummary,
-                    content,
-                    query,
-                    options
-                );
-                if (result) pending.push(result);
-            }
-        } catch {
-            // A book that vanished or cannot be read is simply skipped.
-        }
+    const libraryDir = getLibraryDir();
+    let cursor = 0;
+    let lastYield = Date.now();
+    const workerCount = Math.min(SEARCH_READ_CONCURRENCY, queue.length);
 
-        if (pending.length >= 4 || Date.now() - lastSent >= SEND_INTERVAL_MS) flush(true);
-        // Give other requests (and the UI's library refreshes) a turn.
-        await new Promise((resolve) => setImmediate(resolve));
+    const worker = async (): Promise<void> => {
+        while (true) {
+            if (closed || res.writableEnded || res.destroyed) return;
+            const index = cursor;
+            if (index >= queue.length) return;
+            cursor += 1;
+            const book = queue[index];
+            try {
+                const filePath = path.resolve(libraryDir, ...book.filename.split('/'));
+                const content = await fs.promises.readFile(filePath, 'utf8');
+                if (closed || res.writableEnded || res.destroyed) return;
+                if (contentMayMatch(content, positive, requireAll, options.fuzzy)) {
+                    const result = searchBook(
+                        book as unknown as SearchBookSummary,
+                        content,
+                        query,
+                        options
+                    );
+                    if (result) pending.push(result);
+                }
+            } catch {
+                // A book that vanished or cannot be read is simply skipped.
+            } finally {
+                scanned += 1;
+            }
+
+            if (pending.length >= 4 || Date.now() - lastSent >= SEND_INTERVAL_MS) flush(true);
+            // Yield only when a frame budget has elapsed so hundreds of small
+            // books scan at full speed without starving interactive requests.
+            if (Date.now() - lastYield >= YIELD_INTERVAL_MS) {
+                lastYield = Date.now();
+                await new Promise((resolve) => setImmediate(resolve));
+            }
+        }
+    };
+
+    if (workerCount > 0) {
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
     }
 
+    if (closed || res.writableEnded || res.destroyed) return;
     flush(false);
     writeLine(res, {
         type: 'done',

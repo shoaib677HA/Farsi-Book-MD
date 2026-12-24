@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { cn, faBytes, faDate, faNumber, hashString, initials, relativeFolder } from '../../lib/format';
 import type { BookSummary, CustomShelf } from '../../types';
 import { Icon } from '../icons';
@@ -27,7 +27,7 @@ interface BookCardProps {
     onToggleRead: () => void;
 }
 
-export function BookCard({
+export const BookCard = memo(function BookCard({
     book,
     view,
     selected,
@@ -196,4 +196,4 @@ export function BookCard({
             </div>
         </article>
     );
-}
+});

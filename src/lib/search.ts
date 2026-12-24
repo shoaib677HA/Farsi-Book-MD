@@ -625,26 +625,28 @@ function matchesFields(book: BookSummary, fields: SearchQueryField[], caseSensit
     return true;
 }
 
+const PRESENCE_REMOVABLE_RE = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
+const PRESENCE_MAPPED_RE = /[يكڪګڭڬڰةۀەہھۃۂأإآٱٲٳٵؤۆۇۉءﺀيىئېێۍۑےؠ]/g;
+const PRESENCE_DIGITS_RE = /[\u06F0-\u06F9\u0660-\u0669]/g;
+const PRESENCE_JOINERS_RE = /[\u200C\u200D\u00A0]/g;
+const PRESENCE_SPACES_RE = /\s+/g;
+const PRESENCE_TA_RE = /[ةۃ\uFE93\uFE94]/g;
+
+function foldDigitFast(digit: string): string {
+    const code = digit.charCodeAt(0);
+    return code >= 0x06f0 ? String(code - 0x06f0) : String(code - 0x0660);
+}
+
 function foldForPresence(value: string, caseSensitive: boolean, taMarbutaAsTa = false): string {
-    let output = '';
-    let previousSpace = false;
-    for (let index = 0; index < value.length; index += 1) {
-        const raw = value[index];
-        const folded = taMarbutaAsTa && isTaMarbutaChar(raw) ? 'ت' : foldChar(raw);
-        if (!folded) continue;
-        const piece = caseSensitive ? folded : folded.toLowerCase();
-        for (const unit of piece) {
-            if (/\s/.test(unit)) {
-                if (previousSpace) continue;
-                previousSpace = true;
-                output += ' ';
-            } else {
-                previousSpace = false;
-                output += unit;
-            }
-        }
-    }
-    return output;
+    let source = PRESENTATION_FORMS.test(value) ? value.normalize('NFKC') : value;
+    source = source.replace(PRESENCE_REMOVABLE_RE, '');
+    if (taMarbutaAsTa) source = source.replace(PRESENCE_TA_RE, 'ت');
+    source = source
+        .replace(PRESENCE_DIGITS_RE, foldDigitFast)
+        .replace(PRESENCE_MAPPED_RE, (letter) => LETTER_FOLD[letter] ?? letter)
+        .replace(PRESENCE_JOINERS_RE, ' ')
+        .replace(PRESENCE_SPACES_RE, ' ');
+    return caseSensitive ? source : source.toLowerCase();
 }
 
 /** Cheap whole-page gate so books/pages without any candidate term skip the expensive line scan. */
@@ -654,7 +656,13 @@ function pageHasCandidate(
     options: SearchOptions,
     requireAll: boolean
 ): boolean {
-    const folded = foldForPresence(text, options.caseSensitive);
+    // Fast path: if literal Persian/Arabic substring check settles the page,
+    // skip running normalization regexes completely on that page.
+    let folded: string | null = null;
+    const getFolded = (): string => {
+        if (folded === null) folded = foldForPresence(text, options.caseSensitive);
+        return folded;
+    };
     let taFolded: string | null = null;
     const getTaFolded = (): string => {
         if (taFolded === null) taFolded = hasTaMarbuta(text) ? foldForPresence(text, options.caseSensitive, true) : '';
@@ -666,14 +674,17 @@ function pageHasCandidate(
         if (term.regex) {
             if (term.pattern) {
                 const flags = term.pattern.flags.includes('g') ? term.pattern.flags : `${term.pattern.flags}g`;
-                hit =
-                    new RegExp(term.pattern.source, flags).test(folded) ||
-                    (hasTaMarbuta(text) && new RegExp(term.pattern.source, flags).test(getTaFolded()));
+                const re = new RegExp(term.pattern.source, flags);
+                hit = re.test(getFolded()) || (hasTaMarbuta(text) && re.test(getTaFolded()));
             }
         } else if (term.text) {
-            hit =
-                folded.includes(term.text) ||
-                (mightHaveTaVariant(term.text) && getTaFolded().includes(term.text));
+            if (text.includes(term.text)) {
+                hit = true;
+            } else {
+                hit =
+                    getFolded().includes(term.text) ||
+                    (mightHaveTaVariant(term.text) && getTaFolded().includes(term.text));
+            }
         }
         if (hit) {
             found += 1;
@@ -714,6 +725,10 @@ export function searchBook(
 
     const normalizedTitle = normalizeTerm(title, options.caseSensitive);
     const normalizedAuthor = normalizeTerm(author, options.caseSensitive);
+    const hasAnyTaQueryTerm =
+        negative.some((term) => term.regex || mightHaveTaVariant(term.text)) ||
+        positive.some((term) => term.regex || mightHaveTaVariant(term.text));
+
     const pages: SearchPageHit[] = [];
     let totalMatches = 0;
     let heading = '';
@@ -760,11 +775,7 @@ export function searchBook(
             if (!plain) continue;
             const normalized = normalizeLine(plain, options.caseSensitive);
             if (!normalized.text) continue;
-            const needsTaView =
-                hasTaMarbuta(plain) &&
-                (negative.some((term) => term.regex || mightHaveTaVariant(term.text)) ||
-                    positive.some((term) => term.regex || mightHaveTaVariant(term.text)));
-            const taText = needsTaView ? taMarbutaView(plain, normalized) : null;
+            const taText = hasAnyTaQueryTerm && hasTaMarbuta(plain) ? taMarbutaView(plain, normalized) : null;
 
             const matchTerm = (term: LeafTerm, limit: number): Range[] => {
                 const primary = collectMatches(normalized.text, term, options, limit);

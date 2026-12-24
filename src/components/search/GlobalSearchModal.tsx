@@ -404,6 +404,7 @@ export function GlobalSearchModal({
     // Client-side narrow filter inside full-text results + snippet kind filter
     const filteredResults = useMemo<SearchBookResult[]>(() => {
         const needle = resultFilter.trim();
+        if (kindFilter === 'all' && !needle) return outcome.results;
         const list: SearchBookResult[] = [];
         for (const result of outcome.results) {
             const bookMatchesNeedle =

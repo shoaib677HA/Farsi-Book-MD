@@ -10,13 +10,15 @@ function findHighlightStart(source: string): number | undefined {
             index += 2;
             continue;
         }
-        if (source[index] === '`') {
-            const delimiter = source.slice(index).match(/^`+/)?.[0] || '';
+        if (source.charCodeAt(index) === 96) {
+            let end = index + 1;
+            while (end < source.length && source.charCodeAt(end) === 96) end += 1;
+            const delimiter = source.slice(index, end);
             if (!codeDelimiter) {
-                let closing = source.indexOf(delimiter, index + delimiter.length);
+                let closing = source.indexOf(delimiter, end);
                 while (
                     closing >= 0 &&
-                    (source[closing - 1] === '`' || source[closing + delimiter.length] === '`')
+                    (source.charCodeAt(closing - 1) === 96 || source.charCodeAt(closing + delimiter.length) === 96)
                 ) {
                     closing = source.indexOf(delimiter, closing + delimiter.length);
                 }
@@ -24,10 +26,10 @@ function findHighlightStart(source: string): number | undefined {
             } else if (delimiter === codeDelimiter) {
                 codeDelimiter = '';
             }
-            index += delimiter.length;
+            index = end;
             continue;
         }
-        if (!codeDelimiter && source.startsWith('==', index)) return index;
+        if (!codeDelimiter && source.charCodeAt(index) === 61 && source.charCodeAt(index + 1) === 61) return index;
         index += 1;
     }
     return undefined;
@@ -88,42 +90,56 @@ export function stripFrontmatter(content: string): string {
     return match ? text.slice(match[0].length) : text.replace(/^\uFEFF/, '');
 }
 
+const NEEDS_SANITIZE = /<(?:script|iframe|object|embed)\b|\bon[a-z]+\s*=|javascript:/i;
+const HAS_TABLE = /<table\b/i;
+
 export function renderMarkdown(markdown: string): string {
     const html = marked.parse(markdown, { async: false }) as string;
-    return wrapTables(sanitizeHtml(html));
+    return postprocessHtml(html);
 }
 
-/** A wide table gets its own horizontal scroller, so a long row never pushes
-    the reading column sideways or gets clipped by the page card. */
-function wrapTables(html: string): string {
-    if (typeof window === 'undefined' || !html.includes('<table')) return html;
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    template.content.querySelectorAll('table').forEach((table) => {
-        if (table.parentElement?.classList.contains('book-table-scroll')) return;
-        const wrapper = document.createElement('div');
-        wrapper.className = 'book-table-scroll';
-        table.replaceWith(wrapper);
-        wrapper.appendChild(table);
-    });
-    return template.innerHTML;
-}
-
-function sanitizeHtml(html: string): string {
+/**
+ * Single-pass sanitization and table-wrapping. Most book pages contain pure
+ * text/headings/lists/footnotes, so checking cheaply first skips creating and
+ * re-serializing an entire DOM <template> fragment on every page.
+ */
+function postprocessHtml(html: string): string {
     if (typeof window === 'undefined') return html;
+    const needsSanitize = NEEDS_SANITIZE.test(html);
+    const hasTable = HAS_TABLE.test(html);
+    if (!needsSanitize && !hasTable) return html;
+
     const template = document.createElement('template');
     template.innerHTML = html;
-    template.content.querySelectorAll('script, iframe, object, embed').forEach((node) => node.remove());
-    template.content.querySelectorAll('*').forEach((element) => {
-        for (const attribute of [...element.attributes]) {
-            const name = attribute.name.toLowerCase();
-            const value = attribute.value.trim().toLowerCase();
-            if (name.startsWith('on')) element.removeAttribute(attribute.name);
-            if ((name === 'href' || name === 'src') && value.startsWith('javascript:')) {
-                element.removeAttribute(attribute.name);
+
+    if (needsSanitize) {
+        template.content.querySelectorAll('script, iframe, object, embed').forEach((node) => node.remove());
+        template.content.querySelectorAll('*').forEach((element) => {
+            const attrs = element.attributes;
+            for (let i = attrs.length - 1; i >= 0; i -= 1) {
+                const attr = attrs[i];
+                const name = attr.name.toLowerCase();
+                if (name.startsWith('on')) {
+                    element.removeAttribute(attr.name);
+                    continue;
+                }
+                if ((name === 'href' || name === 'src') && attr.value.trim().toLowerCase().startsWith('javascript:')) {
+                    element.removeAttribute(attr.name);
+                }
             }
-        }
-    });
+        });
+    }
+
+    if (hasTable) {
+        template.content.querySelectorAll('table').forEach((table) => {
+            if (table.parentElement?.classList.contains('book-table-scroll')) return;
+            const wrapper = document.createElement('div');
+            wrapper.className = 'book-table-scroll';
+            table.replaceWith(wrapper);
+            wrapper.appendChild(table);
+        });
+    }
+
     return template.innerHTML;
 }
 
@@ -151,13 +167,55 @@ function renderFootnotes(pageIndex: number, footnotes: BookFootnote[]): string {
     return `<div class="book-footnotes"><div class="book-footnotes-title">پاورقی‌ها</div><ol class="book-footnotes-list">${items}</ol></div>`;
 }
 
-function parseSections(raw: string): BookPage[] {
-    const sections = raw.split(/\n\s*---\s*\n/);
-    const pages: BookPage[] = [];
+export interface RawBookPage {
+    index: number;
+    marker: string;
+    body: string;
+    footnotes: BookFootnote[];
+    usesStandardFootnotes: boolean;
+    wordCount: number;
+    estimatedHeight: number;
+}
 
-    sections.forEach((section) => {
-        const trimmed = section.trim();
-        if (!trimmed) return;
+const rawPageHtmlCache = new WeakMap<RawBookPage, string>();
+
+/** Zero-allocation word counter over raw markdown text (much faster than stripping HTML). */
+export function countWordsFast(text: string): number {
+    let count = 0;
+    let inWord = false;
+    for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        const isSpace =
+            code === 32 ||
+            code === 10 ||
+            code === 13 ||
+            code === 9 ||
+            code === 160 ||
+            code === 12 ||
+            code === 11;
+        if (isSpace) {
+            inWord = false;
+        } else if (!inWord) {
+            inWord = true;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+function estimatePageHeight(body: string, footnoteCount: number): number {
+    const lines = Math.max(1, body.split('\n').length);
+    const charRows = Math.ceil(body.length / 78);
+    return Math.max(320, Math.min(2600, Math.round(140 + Math.max(lines, charRows) * 24 + footnoteCount * 42)));
+}
+
+function splitRawSections(raw: string): RawBookPage[] {
+    const sections = raw.split(/\n\s*---\s*\n/);
+    const pages: RawBookPage[] = [];
+
+    for (let s = 0; s < sections.length; s += 1) {
+        const trimmed = sections[s].trim();
+        if (!trimmed) continue;
 
         const lines = trimmed.split('\n');
         let marker = '';
@@ -165,7 +223,8 @@ function parseSections(raw: string): BookPage[] {
         const footnoteLines: string[] = [];
         let inFootnotes = false;
 
-        for (const line of lines) {
+        for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
             const lineText = line.trim();
             if (PAGE_MARKER.test(lineText)) {
                 marker = lineText;
@@ -181,8 +240,8 @@ function parseSections(raw: string): BookPage[] {
 
         const footnotes: BookFootnote[] = [];
         let current: BookFootnote | null = null;
-        for (const line of footnoteLines) {
-            const text = line.trim();
+        for (let i = 0; i < footnoteLines.length; i += 1) {
+            const text = footnoteLines[i].trim();
             if (!text) continue;
             const match = text.match(FOOTNOTE_LINE);
             if (match) {
@@ -199,28 +258,30 @@ function parseSections(raw: string): BookPage[] {
         }
         if (current) footnotes.push(current);
 
-        const pageIndex = pages.length;
-        let body = contentLines.join('\n');
-        body = body.replace(/\(¬\s*([\d\u06F0-\u06F9]+)\)/g, (_match, number: string) => {
-            const numeric = Number(normalizeDigits(number));
-            return `<sup class="fn-ref" id="ref-p${pageIndex}-${numeric}"><a href="#fn-p${pageIndex}-${numeric}">[${number}]</a></sup>`;
-        });
-
+        const body = contentLines.join('\n');
+        const wordCount = countWordsFast(body);
         pages.push({
-            index: pageIndex,
+            index: pages.length,
             marker,
-            html: renderMarkdown(body) + renderFootnotes(pageIndex, footnotes),
-            footnotes
+            body,
+            footnotes,
+            usesStandardFootnotes: false,
+            wordCount,
+            estimatedHeight: estimatePageHeight(body, footnotes.length)
         });
-    });
+    }
 
     return pages;
 }
 
 function findStandardFootnotesStart(lines: string[]): number {
-    let start = lines.findIndex((line) => /^\s*#{1,6}\s+پاورقی‌ها\s*$/i.test(line));
-    if (start < 0) start = lines.findIndex((line) => /^\s*\[\^[^\]\n]+:/.test(line));
-    return start;
+    for (let i = 0; i < lines.length; i += 1) {
+        if (/^\s*#{1,6}\s+پاورقی‌ها\s*$/i.test(lines[i])) return i;
+    }
+    for (let i = 0; i < lines.length; i += 1) {
+        if (/^\s*\[\^[^\]\n]+:/.test(lines[i])) return i;
+    }
+    return -1;
 }
 
 function splitStandardPages(contentLines: string[]): string[] {
@@ -236,27 +297,29 @@ function splitStandardPages(contentLines: string[]): string[] {
         pageLength = 0;
     };
 
-    contentLines.forEach((line, index) => {
-        const isHeading = /^\s*#{1,6}\s+/.test(line);
-        if (isHeading && pageLength > maxLength * 0.35) flush();
+    const lastIndex = contentLines.length - 1;
+    for (let index = 0; index <= lastIndex; index += 1) {
+        const line = contentLines[index];
+        if (pageLength > maxLength * 0.35 && /^\s*#{1,6}\s+/.test(line)) flush();
         pageLines.push(line);
         pageLength += line.length + 1;
         if (!line.trim() && pageLength >= maxLength) flush();
-        if (index === contentLines.length - 1) flush();
-    });
+        if (index === lastIndex) flush();
+    }
 
     return pages;
 }
 
-function parseStandardFootnotes(raw: string): BookPage[] {
-    const lines = raw.replace(/\r\n/g, '\n').split('\n');
+function splitRawStandardFootnotes(raw: string): RawBookPage[] {
+    const lines = raw.split('\n');
     const footnotesStart = findStandardFootnotesStart(lines);
     const contentLines = footnotesStart < 0 ? lines : lines.slice(0, footnotesStart);
     const noteLines = footnotesStart < 0 ? [] : lines.slice(footnotesStart + 1);
 
     const notes = new Map<string, BookFootnote>();
     let current: BookFootnote | null = null;
-    for (const line of noteLines) {
+    for (let i = 0; i < noteLines.length; i += 1) {
+        const line = noteLines[i];
         const match = line.match(/^\s*\[\^([^\]\n]+)\]:\s*(.*)$/);
         if (match) {
             current = { id: match[1].trim(), label: match[1].trim(), text: match[2].trim() };
@@ -266,33 +329,93 @@ function parseStandardFootnotes(raw: string): BookPage[] {
         }
     }
 
-    const pages: BookPage[] = [];
-    for (const markdown of splitStandardPages(contentLines)) {
-        const pageIndex = pages.length;
+    const rawPages = splitStandardPages(contentLines);
+    const pages: RawBookPage[] = [];
+    const refPattern = /\[\^([^\]\n]+)\]/g;
+    for (let p = 0; p < rawPages.length; p += 1) {
+        const markdown = rawPages[p];
         const used = new Set<string>();
-        const body = markdown.replace(/\[\^([^\]\n]+)\]/g, (match, rawId: string) => {
-            const id = rawId.trim();
-            if (!notes.has(id)) return match;
-            used.add(id);
-            return `<sup class="fn-ref" id="ref-p${pageIndex}-${footnoteKey(id)}"><a href="#fn-p${pageIndex}-${footnoteKey(id)}">[${escapeHtml(id)}]</a></sup>`;
-        });
+        refPattern.lastIndex = 0;
+        let match: RegExpExecArray | null;
+        while ((match = refPattern.exec(markdown))) {
+            const id = match[1].trim();
+            if (notes.has(id)) used.add(id);
+        }
         const footnotes = [...used].map((id) => notes.get(id)!).filter(Boolean);
         pages.push({
-            index: pageIndex,
+            index: pages.length,
             marker: '',
-            html: renderMarkdown(body) + renderFootnotes(pageIndex, footnotes),
-            footnotes
+            body: markdown,
+            footnotes,
+            usesStandardFootnotes: true,
+            wordCount: countWordsFast(markdown),
+            estimatedHeight: estimatePageHeight(markdown, footnotes.length)
         });
     }
 
-    return pages.length ? pages : [{ index: 0, marker: '', html: '<p></p>', footnotes: [] }];
+    return pages.length
+        ? pages
+        : [{ index: 0, marker: '', body: '', footnotes: [], usesStandardFootnotes: true, wordCount: 0, estimatedHeight: 320 }];
+}
+
+/**
+ * Splits a book into lightweight page descriptors without invoking `marked`
+ * or creating DOM nodes. Combined with `renderRawPageHtml`, even multi-thousand-page
+ * books open instantaneously on low-end computers.
+ */
+export function splitRawBookPages(content: string): RawBookPage[] {
+    const raw = stripFrontmatter(content).replace(/\r\n/g, '\n');
+    if (!raw.trim()) return [];
+    const pages = /^\s*\[\^[^\]\n]+\]:/m.test(raw) ? splitRawStandardFootnotes(raw) : splitRawSections(raw);
+    return pages.length
+        ? pages
+        : [
+              {
+                  index: 0,
+                  marker: '',
+                  body: raw,
+                  footnotes: [],
+                  usesStandardFootnotes: false,
+                  wordCount: countWordsFast(raw),
+                  estimatedHeight: estimatePageHeight(raw, 0)
+              }
+          ];
+}
+
+/** Renders a single raw page to HTML on demand and caches the result. */
+export function renderRawPageHtml(page: RawBookPage): string {
+    const cached = rawPageHtmlCache.get(page);
+    if (cached !== undefined) return cached;
+
+    let body = page.body;
+    if (page.usesStandardFootnotes) {
+        if (page.footnotes.length) {
+            const noteIds = new Set(page.footnotes.map((fn) => fn.id).filter(Boolean) as string[]);
+            body = body.replace(/\[\^([^\]\n]+)\]/g, (match, rawId: string) => {
+                const id = rawId.trim();
+                if (!noteIds.has(id)) return match;
+                return `<sup class="fn-ref" id="ref-p${page.index}-${footnoteKey(id)}"><a href="#fn-p${page.index}-${footnoteKey(id)}">[${escapeHtml(id)}]</a></sup>`;
+            });
+        }
+    } else if (body.includes('(¬')) {
+        body = body.replace(/\(¬\s*([\d\u06F0-\u06F9]+)\)/g, (_match, number: string) => {
+            const numeric = Number(normalizeDigits(number));
+            return `<sup class="fn-ref" id="ref-p${page.index}-${numeric}"><a href="#fn-p${page.index}-${numeric}">[${number}]</a></sup>`;
+        });
+    }
+
+    const html = (body ? renderMarkdown(body) : '<p></p>') + renderFootnotes(page.index, page.footnotes);
+    rawPageHtmlCache.set(page, html);
+    return html;
 }
 
 export function parseBookPages(content: string): BookPage[] {
-    const raw = stripFrontmatter(content).replace(/\r\n/g, '\n');
-    if (!raw.trim()) return [];
-    const pages = /^\s*\[\^[^\]\n]+\]:/m.test(raw) ? parseStandardFootnotes(raw) : parseSections(raw);
-    return pages.length ? pages : [{ index: 0, marker: '', html: renderMarkdown(raw), footnotes: [] }];
+    return splitRawBookPages(content).map((page) => ({
+        index: page.index,
+        marker: page.marker,
+        html: renderRawPageHtml(page),
+        footnotes: page.footnotes
+    }));
 }
 
 export interface BookSearchPage {
