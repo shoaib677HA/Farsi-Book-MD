@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import type { AudiobookSummary, AudiobooksPayload } from '../types';
 
@@ -43,25 +43,44 @@ export function useAudiobooks(): AudiobooksState {
     const [stats, setStats] = useState<AudiobooksPayload['stats']>(EMPTY_STATS);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
+    const pending = useRef<Promise<void> | null>(null);
+    const loaded = useRef(false);
 
     const load = useCallback(async (rescan = false) => {
+        if (pending.current) {
+            await pending.current;
+            if (!rescan) return;
+        }
         setLoading(true);
+        const task = (async () => {
+            try {
+                const payload = rescan ? await api.audiobooksRescan() : await api.audiobooks();
+                loaded.current = true;
+                setAudiobooks(payload.audiobooks);
+                setFolders(payload.folders);
+                setAudioDir(payload.audioDir);
+                setStats(payload.stats);
+                setError('');
+            } catch (err) {
+                setError(err instanceof Error ? err.message : 'بارگذاری کتابخانهٔ صوتی انجام نشد.');
+            } finally {
+                setLoading(false);
+            }
+        })();
+        pending.current = task;
         try {
-            const payload = rescan ? await api.audiobooksRescan() : await api.audiobooks();
-            setAudiobooks(payload.audiobooks);
-            setFolders(payload.folders);
-            setAudioDir(payload.audioDir);
-            setStats(payload.stats);
-            setError('');
-        } catch (err) {
-            setError(err instanceof Error ? err.message : 'بارگذاری کتابخانهٔ صوتی انجام نشد.');
+            await task;
         } finally {
-            setLoading(false);
+            if (pending.current === task) pending.current = null;
         }
     }, []);
 
     useEffect(() => {
-        void load(false);
+        // Audio discovery walks the library too. Let the text library paint first.
+        const timer = window.setTimeout(() => {
+            if (!loaded.current) void load(false);
+        }, 1200);
+        return () => window.clearTimeout(timer);
     }, [load]);
 
     const saveMeta = useCallback(

@@ -175,7 +175,8 @@ export async function streamLibrarySearch(
     }
 
     void ensureSearchIndex();
-    const gate = buildGate(positive, requireAll);
+    // Approximate matching can match words with different trigrams.
+    const gate = buildGate(options.fuzzy > 0 ? [] : positive, requireAll);
     const { candidates, unknown } = await gateBooks(
         books.map((book) => ({
             filename: book.filename,

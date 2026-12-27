@@ -22,6 +22,7 @@ export interface LibraryState {
  * payload; only the cache is bounded.
  */
 const MAX_CACHED_BOOKS = 8;
+const MAX_CACHED_TEXT_UNITS = 12 * 1024 * 1024;
 
 export function useLibrary(): LibraryState {
     const [books, setBooks] = useState<BookSummary[]>([]);
@@ -30,23 +31,38 @@ export function useLibrary(): LibraryState {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const contentCache = useRef(new Map<string, BookContentPayload>());
+    const contentRequests = useRef(new Map<string, Promise<BookContentPayload>>());
+    const contentGeneration = useRef(0);
+    const libraryRequest = useRef<Promise<void> | null>(null);
 
-    const load = useCallback(async (showSpinner = true) => {
+    const load = useCallback(async (showSpinner = true, force = false) => {
+        if (libraryRequest.current) {
+            await libraryRequest.current;
+            if (!force) return;
+        }
         if (showSpinner) setLoading(true);
-        try {
-            const payload = await api.library();
-            setBooks(payload.books);
-            setFolders(payload.folders);
-            setLibraryDir(payload.libraryDir);
-            setError('');
-            const filenames = new Set(payload.books.map((book) => book.filename));
-            for (const key of contentCache.current.keys()) {
-                if (!filenames.has(key)) contentCache.current.delete(key);
+        const task = (async () => {
+            try {
+                const payload = await api.library(force);
+                setBooks(payload.books);
+                setFolders(payload.folders);
+                setLibraryDir(payload.libraryDir);
+                setError('');
+                const filenames = new Set(payload.books.map((book) => book.filename));
+                for (const key of contentCache.current.keys()) {
+                    if (!filenames.has(key)) contentCache.current.delete(key);
+                }
+            } catch (loadError) {
+                setError(loadError instanceof Error ? loadError.message : 'بارگذاری کتابخانه انجام نشد.');
+            } finally {
+                setLoading(false);
             }
-        } catch (loadError) {
-            setError(loadError instanceof Error ? loadError.message : 'بارگذاری کتابخانه انجام نشد.');
+        })();
+        libraryRequest.current = task;
+        try {
+            await task;
         } finally {
-            setLoading(false);
+            if (libraryRequest.current === task) libraryRequest.current = null;
         }
     }, []);
 
@@ -56,37 +72,58 @@ export function useLibrary(): LibraryState {
 
     const ensureContent = useCallback(async (book: BookSummary) => {
         const cached = contentCache.current.get(book.filename);
-        if (cached) {
+        if (cached && cached.revision === `${book.size}-${Date.parse(book.modifiedAt)}`) {
             // Refresh its place in the LRU order.
             contentCache.current.delete(book.filename);
             contentCache.current.set(book.filename, cached);
             return cached;
         }
+        if (cached) contentCache.current.delete(book.filename);
+        const pending = contentRequests.current.get(book.filename);
+        if (pending) return pending;
+        const generation = contentGeneration.current;
+        const task = (async () => {
+            try {
+                const payload = await api.content(book.filename);
+                if (payload.movedFrom && payload.movedFrom !== payload.filename) {
+                    contentCache.current.delete(payload.movedFrom);
+                    void load(false);
+                }
+                if (generation === contentGeneration.current && payload.content.length <= MAX_CACHED_TEXT_UNITS) {
+                    contentCache.current.set(payload.filename, payload);
+                }
+                const textUnits = () => Array.from(contentCache.current.values()).reduce((sum, item) => sum + item.content.length, 0);
+                while (contentCache.current.size > MAX_CACHED_BOOKS || textUnits() > MAX_CACHED_TEXT_UNITS) {
+                    const oldest = contentCache.current.keys().next().value;
+                    if (!oldest) break;
+                    contentCache.current.delete(oldest);
+                }
+                return payload;
+            } catch (err) {
+                contentCache.current.delete(book.filename);
+                if (err instanceof ApiError && err.status === 404) {
+                    void load(false);
+                }
+                throw err;
+            }
+        })();
+        contentRequests.current.set(book.filename, task);
         try {
-            const payload = await api.content(book.filename);
-            if (payload.movedFrom && payload.movedFrom !== payload.filename) {
-                contentCache.current.delete(payload.movedFrom);
-                void load(false);
-            }
-            contentCache.current.set(payload.filename, payload);
-            while (contentCache.current.size > MAX_CACHED_BOOKS) {
-                const oldest = contentCache.current.keys().next().value;
-                if (!oldest) break;
-                contentCache.current.delete(oldest);
-            }
-            return payload;
-        } catch (err) {
-            contentCache.current.delete(book.filename);
-            if (err instanceof ApiError && err.status === 404) {
-                void load(false);
-            }
-            throw err;
+            return await task;
+        } finally {
+            if (contentRequests.current.get(book.filename) === task) contentRequests.current.delete(book.filename);
         }
     }, [load]);
 
     const invalidateContent = useCallback((filename?: string) => {
-        if (filename) contentCache.current.delete(filename);
-        else contentCache.current.clear();
+        contentGeneration.current += 1;
+        if (filename) {
+            contentCache.current.delete(filename);
+            contentRequests.current.delete(filename);
+        } else {
+            contentCache.current.clear();
+            contentRequests.current.clear();
+        }
     }, []);
 
     const saveMetadata = useCallback(async (book: BookSummary, frontmatter: BookMetadata) => {
@@ -96,13 +133,13 @@ export function useLibrary(): LibraryState {
                 item.filename === book.filename ? { ...item, frontmatter: result.frontmatter } : item
             )
         );
-        contentCache.current.delete(book.filename);
+        invalidateContent(book.filename);
         return result.frontmatter;
-    }, []);
+    }, [invalidateContent]);
 
     const createFolder = useCallback(async (parent: string, name: string) => {
         const result = await api.createFolder(parent, name);
-        const payload = await api.library();
+        const payload = await api.library(true);
         setFolders(payload.folders);
         return result.path;
     }, []);
@@ -114,9 +151,9 @@ export function useLibrary(): LibraryState {
     }, [load]);
 
     const refresh = useCallback(async () => {
-        contentCache.current.clear();
-        await load();
-    }, [load]);
+        invalidateContent();
+        await load(true, true);
+    }, [load, invalidateContent]);
 
     return {
         books,

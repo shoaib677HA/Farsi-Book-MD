@@ -74,41 +74,7 @@ import {
     switchLibraryFolder,
     validateTargetRoot
 } from './server/location.js';
-import {
-    cancelTranslation,
-    clearTranslationQueue,
-    discoverBookGlossary,
-    enqueueTranslations,
-    estimateTranslation,
-    getTranslationJob,
-    getTranslationQueue,
-    pauseTranslation,
-    previewTranslationPage,
-    removeQueuedTranslation,
-    resumeTranslation,
-    retranslateSegment,
-    saveMemoryEntry,
-    startTranslation,
-    subscribeTranslationEvents,
-    testTranslationProvider
-} from './server/translate.js';
-import {
-    publicTranslateConfig,
-    readTranslateConfig,
-    translateCatalogs,
-    updateTranslateConfig
-} from './server/translate-config.js';
-import { buildExport, type ExportFormat } from './server/export.js';
-import {
-    createChatSession,
-    deleteChatSession,
-    getChatBootstrap,
-    getChatSession,
-    listLocalModels,
-    sendChatMessage,
-    updateChatSessionSettings
-} from './server/chat.js';
-import { clearRagIndex, getRagStatus, startRagIndexing } from './server/rag.js';
+import type { ExportFormat } from './server/export.js';
 import { embedImagesInMarkdown, embedLibraryBookImages } from './server/embed-images.js';
 import {
     addAudiobookBookmark,
@@ -493,7 +459,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/library' && req.method === 'GET') {
-        const snapshot = await getLibrarySnapshot();
+        const snapshot = await getLibrarySnapshot(url.searchParams.get('refresh') === '1');
         sendJsonCached(
             req,
             res,
@@ -578,7 +544,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         ).toLowerCase();
         const display =
             rawDisplay === 'translated' || rawDisplay === 'original' ? rawDisplay : 'both';
-        const result = await buildExport(
+        const result = await (await import('./server/export.js')).buildExport(
             url.searchParams.get('filename'),
             requested as ExportFormat,
             display
@@ -883,7 +849,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/translate/status' && req.method === 'GET') {
-        sendJson(res, 200, { job: getTranslationJob(), queue: getTranslationQueue() });
+        sendJson(res, 200, { job: (await import('./server/translate.js')).getTranslationJob(), queue: (await import('./server/translate.js')).getTranslationQueue() });
         return true;
     }
 
@@ -898,8 +864,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             if (res.writableEnded || res.destroyed) return;
             res.write(`data: ${JSON.stringify(payload)}\n\n`);
         };
-        writeEvent({ job: getTranslationJob(), queue: getTranslationQueue() });
-        const unsubscribe = subscribeTranslationEvents((payload) => {
+        writeEvent({ job: (await import('./server/translate.js')).getTranslationJob(), queue: (await import('./server/translate.js')).getTranslationQueue() });
+        const unsubscribe = (await import('./server/translate.js')).subscribeTranslationEvents((payload) => {
             writeEvent(payload);
         });
         const heartbeat = setInterval(() => {
@@ -920,8 +886,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
     if (route === '/api/translate/config') {
         if (req.method === 'GET') {
-            const config = await readTranslateConfig();
-            sendJson(res, 200, { config: publicTranslateConfig(config), ...translateCatalogs() });
+            const config = await (await import('./server/translate-config.js')).readTranslateConfig();
+            sendJson(res, 200, { config: (await import('./server/translate-config.js')).publicTranslateConfig(config), ...(await import('./server/translate-config.js')).translateCatalogs() });
             return true;
         }
         if (req.method !== 'POST') {
@@ -929,33 +895,33 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             return true;
         }
         const data = await readJsonBody<Record<string, unknown>>(req, 512 * 1024);
-        const config = await updateTranslateConfig(data);
-        sendJson(res, 200, { success: true, config: publicTranslateConfig(config) });
+        const config = await (await import('./server/translate-config.js')).updateTranslateConfig(data);
+        sendJson(res, 200, { success: true, config: (await import('./server/translate-config.js')).publicTranslateConfig(config) });
         return true;
     }
 
     if (route === '/api/translate/test' && req.method === 'POST') {
-        sendJson(res, 200, await testTranslationProvider());
+        sendJson(res, 200, await (await import('./server/translate.js')).testTranslationProvider());
         return true;
     }
 
     if (route === '/api/translate/estimate' && req.method === 'POST') {
         const data = await readJsonBody<Record<string, unknown>>(req, 64 * 1024);
-        sendJson(res, 200, await estimateTranslation(data.filename, data));
+        sendJson(res, 200, await (await import('./server/translate.js')).estimateTranslation(data.filename, data));
         return true;
     }
 
     if (route === '/api/translate/preview' && req.method === 'POST') {
         const data = await readJsonBody<Record<string, unknown>>(req, 64 * 1024);
-        sendJson(res, 200, await previewTranslationPage(data.filename, data));
+        sendJson(res, 200, await (await import('./server/translate.js')).previewTranslationPage(data.filename, data));
         return true;
     }
 
     if (route === '/api/translate/discover-glossary' && req.method === 'POST') {
         const data = await readJsonBody<Record<string, unknown>>(req, 64 * 1024);
-        const result = await discoverBookGlossary(data.filename, data);
+        const result = await (await import('./server/translate.js')).discoverBookGlossary(data.filename, data);
         if (data.saveToConfig === true && result.mergedCount > 0) {
-            await updateTranslateConfig({ glossary: result.glossary });
+            await (await import('./server/translate-config.js')).updateTranslateConfig({ glossary: result.glossary });
         }
         sendJson(res, 200, result);
         return true;
@@ -963,7 +929,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
     if (route === '/api/translate/segment' && req.method === 'POST') {
         const data = await readJsonBody<{ text?: unknown; target?: unknown }>(req, 128 * 1024);
-        sendJson(res, 200, await retranslateSegment(data));
+        sendJson(res, 200, await (await import('./server/translate.js')).retranslateSegment(data));
         return true;
     }
 
@@ -972,13 +938,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             req,
             128 * 1024
         );
-        sendJson(res, 200, await saveMemoryEntry(data));
+        sendJson(res, 200, await (await import('./server/translate.js')).saveMemoryEntry(data));
         return true;
     }
 
     if (route === '/api/translate/queue') {
         if (req.method === 'GET') {
-            sendJson(res, 200, { queue: getTranslationQueue() });
+            sendJson(res, 200, { queue: (await import('./server/translate.js')).getTranslationQueue() });
             return true;
         }
         if (req.method === 'POST') {
@@ -986,13 +952,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
             const rawItems = Array.isArray(data.items)
                 ? (data.items as Array<Record<string, unknown>>)
                 : [data];
-            const result = await enqueueTranslations(rawItems);
+            const result = await (await import('./server/translate.js')).enqueueTranslations(rawItems);
             sendJson(res, 200, { success: true, ...result });
             return true;
         }
         if (req.method === 'DELETE') {
             const id = url.searchParams.get('id');
-            const queue = id ? removeQueuedTranslation(id) : clearTranslationQueue();
+            const queue = id ? (await import('./server/translate.js')).removeQueuedTranslation(id) : (await import('./server/translate.js')).clearTranslationQueue();
             sendJson(res, 200, { success: true, queue });
             return true;
         }
@@ -1002,34 +968,34 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
     if (route === '/api/translate/queue/remove' && req.method === 'POST') {
         const data = await readJsonBody<{ id?: unknown }>(req, 16 * 1024);
-        sendJson(res, 200, { success: true, queue: removeQueuedTranslation(data.id) });
+        sendJson(res, 200, { success: true, queue: (await import('./server/translate.js')).removeQueuedTranslation(data.id) });
         return true;
     }
 
     if (route === '/api/translate/queue/clear' && req.method === 'POST') {
-        sendJson(res, 200, { success: true, queue: clearTranslationQueue() });
+        sendJson(res, 200, { success: true, queue: (await import('./server/translate.js')).clearTranslationQueue() });
         return true;
     }
 
     if (route === '/api/translate/start' && req.method === 'POST') {
         const data = await readJsonBody<Record<string, unknown>>(req, 64 * 1024);
-        const job = await startTranslation(data.filename, data);
+        const job = await (await import('./server/translate.js')).startTranslation(data.filename, data);
         sendJson(res, 202, { success: true, job });
         return true;
     }
 
     if (route === '/api/translate/pause' && req.method === 'POST') {
-        sendJson(res, 200, { success: true, job: pauseTranslation() });
+        sendJson(res, 200, { success: true, job: (await import('./server/translate.js')).pauseTranslation() });
         return true;
     }
 
     if (route === '/api/translate/resume' && req.method === 'POST') {
-        sendJson(res, 200, { success: true, job: resumeTranslation() });
+        sendJson(res, 200, { success: true, job: (await import('./server/translate.js')).resumeTranslation() });
         return true;
     }
 
     if (route === '/api/translate/cancel' && req.method === 'POST') {
-        sendJson(res, 200, { success: true, job: cancelTranslation() });
+        sendJson(res, 200, { success: true, job: (await import('./server/translate.js')).cancelTranslation() });
         return true;
     }
 
@@ -1111,25 +1077,25 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/chat/config' && req.method === 'GET') {
-        sendJson(res, 200, await getChatBootstrap());
+        sendJson(res, 200, await (await import('./server/chat.js')).getChatBootstrap());
         return true;
     }
 
     if (route === '/api/chat/local-models' && req.method === 'GET') {
         const provider = url.searchParams.get('provider') || 'ollama';
         const endpoint = url.searchParams.get('endpoint') || '';
-        sendJson(res, 200, await listLocalModels({ provider, endpoint }));
+        sendJson(res, 200, await (await import('./server/chat.js')).listLocalModels({ provider, endpoint }));
         return true;
     }
 
     if (route === '/api/rag/status' && req.method === 'GET') {
-        sendJson(res, 200, await getRagStatus());
+        sendJson(res, 200, await (await import('./server/rag.js')).getRagStatus());
         return true;
     }
 
     if (route === '/api/rag/index' && req.method === 'POST') {
         const data = await readJsonBody<Record<string, unknown>>(req, 64 * 1024);
-        const status = await startRagIndexing({
+        const status = await (await import('./server/rag.js')).startRagIndexing({
             embedProvider: data.embedProvider,
             embedModel: data.embedModel,
             embedEndpoint: data.embedEndpoint,
@@ -1141,13 +1107,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
 
     if (route === '/api/rag/index' && req.method === 'DELETE') {
-        sendJson(res, 200, await clearRagIndex());
+        sendJson(res, 200, await (await import('./server/rag.js')).clearRagIndex());
         return true;
     }
 
     if (route === '/api/chat/session' && req.method === 'GET') {
         const id = url.searchParams.get('id');
-        sendJson(res, 200, await getChatSession(id));
+        sendJson(res, 200, await (await import('./server/chat.js')).getChatSession(id));
         return true;
     }
 
@@ -1156,7 +1122,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         sendJson(
             res,
             200,
-            await updateChatSessionSettings({
+            await (await import('./server/chat.js')).updateChatSessionSettings({
                 sessionId: data.sessionId,
                 provider: data.provider,
                 endpoint: data.endpoint,
@@ -1174,7 +1140,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (route === '/api/chat/sessions') {
         if (req.method === 'POST') {
             const data = await readJsonBody<Record<string, unknown>>(req, 64 * 1024);
-            const session = await createChatSession({
+            const session = await (await import('./server/chat.js')).createChatSession({
                 title: typeof data.title === 'string' ? data.title : undefined,
                 provider: data.provider,
                 endpoint: data.endpoint,
@@ -1190,7 +1156,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         }
         if (req.method === 'DELETE') {
             const id = url.searchParams.get('id');
-            sendJson(res, 200, await deleteChatSession(id));
+            sendJson(res, 200, await (await import('./server/chat.js')).deleteChatSession(id));
             return true;
         }
         sendJson(res, 405, { error: 'Method not allowed' });
@@ -1199,7 +1165,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
     if (route === '/api/chat/message' && req.method === 'POST') {
         const data = await readJsonBody<Record<string, unknown>>(req, 512 * 1024);
-        const result = await sendChatMessage({
+        const result = await (await import('./server/chat.js')).sendChatMessage({
             sessionId: data.sessionId,
             message: data.message,
             provider: data.provider,

@@ -3,8 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getLibraryDir, STORAGE_DIR } from './config.js';
 import {
-    listLibraryFolders,
-    listMarkdownFiles,
+    scanLibraryTree,
     normalizeBookMetadata,
     readFrontmatterOnly
 } from './library.js';
@@ -62,6 +61,10 @@ let dirty = false;
 let saveTimer: NodeJS.Timeout | null = null;
 let inFlight: Promise<LibrarySnapshot> | null = null;
 let latest: LibrarySnapshot | null = null;
+let latestAt = 0;
+let generation = 0;
+let inFlightGeneration = 0;
+const SNAPSHOT_TTL_MS = 3000;
 
 export function publicBookPath(filename: string): string {
     return '/' + filename.split('/').map(encodeURIComponent).join('/');
@@ -137,10 +140,10 @@ async function saveCache(): Promise<void> {
     }
 }
 
-async function scan(): Promise<LibrarySnapshot> {
+async function scan(scanGeneration: number): Promise<LibrarySnapshot> {
     await loadCache();
     const entries = cache as Map<string, CachedBook>;
-    const files = await listMarkdownFiles();
+    const { files, folders } = await scanLibraryTree();
     const known = new Set(files);
     for (const filename of entries.keys()) {
         if (!known.has(filename)) {
@@ -185,7 +188,6 @@ async function scan(): Promise<LibrarySnapshot> {
     });
 
     const present = books.filter((book): book is BookSummary => book !== null);
-    const folders = await listLibraryFolders().catch(() => []);
 
     // Hash the library root, folder list and every book's path, size and mtime
     // so moving or renaming a file or subfolder always produces a new ETag even
@@ -210,16 +212,24 @@ async function scan(): Promise<LibrarySnapshot> {
         etag,
         scannedAt: new Date().toISOString()
     };
-    latest = snapshot;
+    if (scanGeneration === generation) {
+        latest = snapshot;
+        latestAt = Date.now();
+    }
 
     if (freshReads > 0) scheduleSave();
     else if (dirty) scheduleSave();
     return snapshot;
 }
 
-export function getLibrarySnapshot(): Promise<LibrarySnapshot> {
-    if (inFlight) return inFlight;
-    inFlight = scan()
+export function getLibrarySnapshot(force = false): Promise<LibrarySnapshot> {
+    if (inFlight) {
+        if (inFlightGeneration !== generation) return inFlight.then(() => getLibrarySnapshot(force));
+        return inFlight;
+    }
+    if (!force && latest && Date.now() - latestAt < SNAPSHOT_TTL_MS) return Promise.resolve(latest);
+    inFlightGeneration = generation;
+    inFlight = scan(generation)
         .catch((error) => {
             if (latest) return latest;
             throw error;
@@ -268,6 +278,7 @@ export async function findMovedBookPath(requestedFilename: string): Promise<stri
 }
 
 export function invalidateCachedBook(filename: string): void {
+    generation += 1;
     latest = null;
     clearJsonResponseCache();
     if (!cache) return;
@@ -275,6 +286,7 @@ export function invalidateCachedBook(filename: string): void {
 }
 
 export function invalidateAllCachedBooks(): void {
+    generation += 1;
     latest = null;
     clearJsonResponseCache();
     if (!cache) return;

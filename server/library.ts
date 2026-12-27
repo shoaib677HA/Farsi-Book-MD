@@ -310,6 +310,30 @@ export async function ensureLibraryDir(directory = getLibraryDir()): Promise<voi
     await fs.promises.mkdir(directory, { recursive: true });
 }
 
+/** Collect both lists in one traversal for the library snapshot. */
+export async function scanLibraryTree(): Promise<{ files: string[]; folders: string[] }> {
+    const root = getLibraryDir();
+    await ensureLibraryDir(root);
+    const files: string[] = [];
+    const folders: string[] = [];
+    async function visit(directory: string, prefix: string): Promise<void> {
+        const entries = await fs.promises.readdir(directory, { withFileTypes: true }).catch(() => []);
+        for (const entry of entries) {
+            if (entry.name.startsWith('.')) continue;
+            const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+            if (entry.isDirectory()) {
+                folders.push(relative);
+                await visit(path.join(directory, entry.name), relative);
+            } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) {
+                files.push(relative);
+            }
+        }
+    }
+    await visit(root, '');
+    files.sort((a, b) => a.localeCompare(b, 'fa'));
+    return { files, folders };
+}
+
 export async function listMarkdownFiles(directory = getLibraryDir(), relativeDirectory = ''): Promise<string[]> {
     const libraryDir = path.resolve(getLibraryDir());
     const currentDir = path.resolve(directory);

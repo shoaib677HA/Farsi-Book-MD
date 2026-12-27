@@ -22,10 +22,10 @@ import { distinctTokens, stripFrontmatterOffset, tokenizeFolded } from './text-f
  * books indexed so far and report their progress.
  */
 
-const MANIFEST_FILE = path.join(STORAGE_DIR, 'search-index.json');
-const BITS_FILE = path.join(STORAGE_DIR, 'search-index.bin');
-const INDEX_VERSION = 4;
-const BUILD_CONCURRENCY = 2;
+const MANIFEST_FILE = path.join(STORAGE_DIR, 'search-index-v5.json');
+const BITS_FILE = path.join(STORAGE_DIR, 'search-index-v5.bin');
+const INDEX_VERSION = 5;
+const BUILD_CONCURRENCY = 1;
 const MAX_BITS_PER_BOOK = 96 * 1024;
 const MIN_BITS_PER_BOOK = 1024;
 /** Above this the bitsets are no longer held in memory; the gate is disabled. */
@@ -154,17 +154,24 @@ function chooseHashes(bits: number, distinct: number): number {
 }
 
 function buildBitset(tokens: Set<string>): { bytes: Buffer; distinct: number; hashes: number } {
-    const size = chooseBitsetSize(tokens.size);
-    const hashes = chooseHashes(size * 8, tokens.size);
+    // Trigrams also cover matches inside a word, which is the default search
+    // behavior. Whole-word tokens alone would miss such matches.
+    const grams = new Set<string>();
+    for (const token of tokens) {
+        const chars = Array.from(token);
+        for (let i = 0; i + 2 < chars.length; i += 1) grams.add(chars.slice(i, i + 3).join(''));
+    }
+    const size = chooseBitsetSize(grams.size);
+    const hashes = chooseHashes(size * 8, grams.size);
     const bytes = Buffer.alloc(size);
     const bits = size * 8;
-    for (const token of tokens) {
+    for (const token of grams) {
         for (let seed = 0; seed < hashes; seed += 1) {
             const index = hashToken(token, seed) % bits;
             bytes[index >> 3] |= 1 << (index & 7);
         }
     }
-    return { bytes, distinct: tokens.size, hashes };
+    return { bytes, distinct: grams.size, hashes };
 }
 
 function mayContain(token: string, entry: BookStat, bitset: Buffer): boolean {
@@ -241,6 +248,9 @@ async function loadIndex(): Promise<void> {
 
         try {
             const stat = await fs.promises.stat(BITS_FILE);
+            // An interrupted build may have appended bytes after the last
+            // manifest save. New entries must start at the actual file end.
+            state.manifest.bitFileSize = stat.size;
             if (stat.size > 0 && stat.size <= MAX_RESIDENT_BYTES) {
                 state.buffer = await fs.promises.readFile(BITS_FILE);
                 state.manifest.bitFileSize = stat.size;
@@ -272,9 +282,8 @@ async function appendBits(bytes: Buffer): Promise<number> {
     const offset = state.manifest.bitFileSize;
     await fs.promises.appendFile(BITS_FILE, bytes);
     state.manifest.bitFileSize = offset + bytes.length;
-    // The resident bitset is reloaded once the build finishes. Growing it on
-    // every append would copy the whole index each time (quadratic).
-    state.buffer = null;
+    // Keep any existing resident prefix. New entries beyond it are treated as
+    // unindexed until the buffer is reloaded, avoiding repeated disk reads.
     return offset;
 }
 
@@ -313,7 +322,9 @@ async function compactIfNeeded(): Promise<void> {
     if (!size || live === 0) return;
     if (size < 64 * 1024 * 1024 || size < live * 1.5) return;
 
-    const source = state.buffer ?? (await fs.promises.readFile(BITS_FILE).catch(() => null));
+    const source = state.buffer && state.buffer.length >= size
+        ? state.buffer
+        : await fs.promises.readFile(BITS_FILE).catch(() => null);
     if (!source) return;
     const tempPath = `${BITS_FILE}.${process.pid}.tmp`;
     const chunks: Buffer[] = [];
@@ -389,6 +400,9 @@ async function build(): Promise<void> {
                 // Give pending requests (library scans, open books, searches) a
                 // turn between every file, so indexing never freezes the app.
                 await yieldToEventLoop();
+                // Leave CPU time for the reader and other applications on
+                // slower machines while the initial index is being built.
+                await delay(20);
             }
         });
 
@@ -451,9 +465,18 @@ export interface Gate {
 export function buildGate(terms: { text: string; wildcard: boolean; regex: boolean }[], requireAll: boolean): Gate {
     const groups: string[][] = [];
     for (const term of terms) {
-        if (term.regex || term.wildcard || !term.text.trim()) continue;
+        if (term.regex || term.wildcard || !term.text.trim()) {
+            if (!requireAll) return { groups: [], requireAll };
+            continue;
+        }
         const tokens = Array.from(new Set(tokenizeFolded(term.text)));
-        if (tokens.length) groups.push(tokens);
+        const grams: string[] = [];
+        for (const token of tokens) {
+            const chars = Array.from(token);
+            for (let i = 0; i + 2 < chars.length; i += 1) grams.push(chars.slice(i, i + 3).join(''));
+        }
+        if (grams.length) groups.push(Array.from(new Set(grams)));
+        else if (!requireAll) return { groups: [], requireAll };
     }
     return { groups, requireAll };
 }
@@ -500,6 +523,9 @@ export async function gateBooks(
 ): Promise<{ candidates: typeof books; unknown: number }> {
     if (!gate.groups.length) return { candidates: books, unknown: 0 };
     await loadIndex();
+    if (!state.buffer && state.manifest.bitFileSize > 0 && state.manifest.bitFileSize <= MAX_RESIDENT_BYTES) {
+        state.buffer = await fs.promises.readFile(BITS_FILE).catch(() => null);
+    }
     const candidates: typeof books = [];
     let unknown = 0;
 
@@ -515,6 +541,7 @@ export async function gateBooks(
             const entry = entryFor(book);
             if (!entry || entry.offset + entry.bits > resident.length) {
                 unknown += 1;
+                candidates.push(book);
                 continue;
             }
             if (verdictFor(entry, resident.subarray(entry.offset, entry.offset + entry.bits), gate) === 'yes') {
@@ -527,13 +554,14 @@ export async function gateBooks(
     // The index is still being written, so its bitsets live only on disk.
     // Reading them keeps partial results available during the first build.
     const handle = await fs.promises.open(BITS_FILE, 'r').catch(() => null);
-    if (!handle) return { candidates: [], unknown: books.length };
+    if (!handle) return { candidates: books, unknown: books.length };
     try {
         for (const book of books) {
             const entry = entryFor(book);
             const bitset = entry ? await readBitset(handle, entry) : null;
             if (!entry || !bitset) {
                 unknown += 1;
+                candidates.push(book);
                 continue;
             }
             if (verdictFor(entry, bitset, gate) === 'yes') candidates.push(book);

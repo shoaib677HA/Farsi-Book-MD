@@ -103,7 +103,7 @@ function post<T>(url: string, body: unknown): Promise<T> {
 }
 
 export const api = {
-    library: () => request<LibraryPayload>('/api/library', {}, 'default'),
+    library: (refresh = false) => request<LibraryPayload>(refresh ? '/api/library?refresh=1' : '/api/library', {}, 'default'),
 
     /**
      * Streams a full-text search from the server. Each event carries the hits

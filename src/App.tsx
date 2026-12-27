@@ -1,27 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AddAudiobookDialog } from './components/audio/AddAudiobookDialog';
+import { createElement, lazy, Suspense, useCallback, useEffect, useMemo, useState, type ComponentType } from 'react';
 import { AudioLibraryView } from './components/audio/AudioLibraryView';
 import { AudioMiniPlayer } from './components/audio/AudioMiniPlayer';
-import { AudioPlayerDrawer } from './components/audio/AudioPlayerDrawer';
-import { EditAudiobookDialog } from './components/audio/EditAudiobookDialog';
-import { AddBookDialog } from './components/dialogs/AddBookDialog';
-import { EditBookDialog } from './components/dialogs/EditBookDialog';
 import { LibraryOnboardingModal } from './components/dialogs/LibraryOnboardingModal';
-import { TranslateDialog } from './components/dialogs/TranslateDialog';
 import { Footer } from './components/layout/Footer';
 import { Hero } from './components/layout/Hero';
 import { TopBar } from './components/layout/TopBar';
 import { LibraryView } from './components/library/LibraryView';
 import { NotesLibraryView } from './components/notes/NotesLibraryView';
-import { AssistantPanel } from './components/panels/AssistantPanel';
-import { BackupsPanel } from './components/panels/BackupsPanel';
-import { BatchPanel } from './components/panels/BatchPanel';
 import { FilterPanel } from './components/panels/FilterPanel';
 import { FloatingPanel } from './components/panels/FloatingPanel';
-import { ReportPanel } from './components/panels/ReportPanel';
-import { SettingsPanel } from './components/panels/SettingsPanel';
-import { Reader } from './components/reader/Reader';
-import { GlobalSearchModal, type ModalSearchScope } from './components/search/GlobalSearchModal';
+import type { ModalSearchScope } from './components/search/GlobalSearchModal';
 import { ToastStack } from './components/ui/Toasts';
 import { Icon, type IconName } from './components/icons';
 import { useAudiobooks } from './hooks/useAudiobooks';
@@ -51,6 +39,35 @@ import type {
     SearchPageHit,
     SearchSnippet
 } from './types';
+
+// Keep rarely used views out of the initial library bundle. Each view has its
+// own boundary so loading a panel does not replace the library underneath it.
+function lazyView<F extends (props: never) => unknown>(load: () => Promise<{ default: F }>) {
+    type Props = Parameters<F>[0] & object;
+    const View = lazy(load as unknown as () => Promise<{ default: ComponentType<Props> }>) as ComponentType<Props>;
+    return function DeferredView(props: Props) {
+        return (
+            <Suspense fallback={<div className="view-loading" role="status">در حال بارگذاری…</div>}>
+                {createElement(View, props)}
+            </Suspense>
+        );
+    };
+}
+
+const loadReader = () => import('./components/reader/Reader').then((module) => ({ default: module.Reader }));
+const Reader = lazyView(loadReader);
+const GlobalSearchModal = lazyView(() => import('./components/search/GlobalSearchModal').then((module) => ({ default: module.GlobalSearchModal })));
+const AssistantPanel = lazyView(() => import('./components/panels/AssistantPanel').then((module) => ({ default: module.AssistantPanel })));
+const BackupsPanel = lazyView(() => import('./components/panels/BackupsPanel').then((module) => ({ default: module.BackupsPanel })));
+const BatchPanel = lazyView(() => import('./components/panels/BatchPanel').then((module) => ({ default: module.BatchPanel })));
+const ReportPanel = lazyView(() => import('./components/panels/ReportPanel').then((module) => ({ default: module.ReportPanel })));
+const SettingsPanel = lazyView(() => import('./components/panels/SettingsPanel').then((module) => ({ default: module.SettingsPanel })));
+const TranslateDialog = lazyView(() => import('./components/dialogs/TranslateDialog').then((module) => ({ default: module.TranslateDialog })));
+const AudioPlayerDrawer = lazyView(() => import('./components/audio/AudioPlayerDrawer').then((module) => ({ default: module.AudioPlayerDrawer })));
+const AddBookDialog = lazyView(() => import('./components/dialogs/AddBookDialog').then((module) => ({ default: module.AddBookDialog })));
+const EditBookDialog = lazyView(() => import('./components/dialogs/EditBookDialog').then((module) => ({ default: module.EditBookDialog })));
+const AddAudiobookDialog = lazyView(() => import('./components/audio/AddAudiobookDialog').then((module) => ({ default: module.AddAudiobookDialog })));
+const EditAudiobookDialog = lazyView(() => import('./components/audio/EditAudiobookDialog').then((module) => ({ default: module.EditAudiobookDialog })));
 
 const PANEL_META: Record<PanelId, { title: string; subtitle: string; icon: IconName }> = {
     filter: { title: 'فیلتر و جست‌وجو', subtitle: 'کتابخانهٔ شما', icon: 'filter' },
@@ -106,7 +123,6 @@ export default function App() {
     const [searchLoading, setSearchLoading] = useState(false);
     const [settledQuery, setSettledQuery] = useState('');
     const [onlySelected, setOnlySelected] = useState(false);
-    const [searchRefresh, setSearchRefresh] = useState(0);
     const [locationInfo, setLocationInfo] = useState<DataLocationInfo | null>(null);
     const [onboardingDismissed, setOnboardingDismissed] = useState(false);
     const [activeShelfId, setActiveShelfId] = useState<string | null>(null);
@@ -238,7 +254,6 @@ export default function App() {
 
         const controller = new AbortController();
         let cancelled = false;
-        let refreshTimer: ReturnType<typeof setTimeout> | null = null;
         const collected = new Map<string, SearchBookResult>();
         let scanned = 0;
         let candidateCount = 0;
@@ -303,16 +318,9 @@ export default function App() {
                         scanned = event.scanned;
                         candidateCount = event.candidates;
                         indexing = event.indexing;
-                        // While the index is still being built the answer is
-                        // partial, so keep the spinner and search again shortly.
-                        publish(Boolean(indexing?.running));
+                        // The server checks unindexed books as well, so the result is complete.
+                        publish(false);
                         setSearchLoading(false);
-                        if (indexing?.running) {
-                            // The answer is only complete once the background
-                            // index has caught up, so run the search again —
-                            // slowly enough not to keep the server busy.
-                            refreshTimer = setTimeout(() => setSearchRefresh((value) => value + 1), 15000);
-                        }
                     } else if (event.type === 'error') {
                         setSearchOutcome((current) => ({ ...current, error: event.error, running: false }));
                         setSearchLoading(false);
@@ -336,9 +344,8 @@ export default function App() {
         return () => {
             cancelled = true;
             controller.abort();
-            if (refreshTimer) clearTimeout(refreshTimer);
         };
-    }, [searchOpen, searchModalScope, filters, settledQuery, searchQuery, searchOptions, onlySelected, selection, library.books, searchRefresh]);
+    }, [searchOpen, searchModalScope, filters, settledQuery, searchQuery, searchOptions, onlySelected, selection, library.books]);
 
     const openBook = useCallback(
         async (
@@ -349,6 +356,8 @@ export default function App() {
             initialCompanionBook?: string | null
         ) => {
             try {
+                // Fetch the reader bundle alongside the book, not after it.
+                void loadReader().catch(() => {});
                 const payload = await library.ensureContent(book);
                 const canonicalName = payload.filename || book.filename;
                 const matched = library.books.find((item) => item.filename === canonicalName);
@@ -656,6 +665,7 @@ export default function App() {
                 onCycleTheme={settings.cycleTheme}
                 onSwitchWorkspace={(mode) => {
                     setWorkspace(mode);
+                    if (mode === 'audio' && audioLib.loading) void audioLib.refresh(false);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
                 onFilter={openFilters}
@@ -838,7 +848,7 @@ export default function App() {
                 </FloatingPanel>
             ) : null}
 
-            <GlobalSearchModal
+            {searchOpen ? <GlobalSearchModal
                 open={searchOpen}
                 query={searchQuery}
                 scope={searchModalScope}
@@ -867,7 +877,7 @@ export default function App() {
                 }}
                 onSelectBooks={(filenames) => setSelection(new Set(filenames))}
                 notify={notify}
-            />
+            /> : null}
 
             {panels.panels.settings.open && !panels.panels.settings.minimized ? (
                 <FloatingPanel
@@ -1008,7 +1018,7 @@ export default function App() {
                 </div>
             ) : null}
 
-            <AddBookDialog
+            {addOpen ? <AddBookDialog
                 open={addOpen}
                 folders={library.folders}
                 embedImages={settings.embedImages}
@@ -1016,14 +1026,14 @@ export default function App() {
                 onAddBook={library.addBook}
                 onCreateFolder={library.createFolder}
                 notify={notify}
-            />
+            /> : null}
 
-            <EditBookDialog
+            {editing ? <EditBookDialog
                 book={editing}
                 onClose={() => setEditing(null)}
                 onSave={saveEditedBook}
                 notify={notify}
-            />
+            /> : null}
 
             {reader ? (
                 <Reader
@@ -1107,23 +1117,23 @@ export default function App() {
                 />
             ) : null}
 
-            <AddAudiobookDialog
+            {addAudioOpen ? <AddAudiobookDialog
                 open={addAudioOpen}
                 folders={audioLib.folders}
                 onClose={() => setAddAudioOpen(false)}
                 onUploaded={() => audioLib.refresh(false)}
                 notify={notify}
-            />
+            /> : null}
 
-            <EditAudiobookDialog
+            {editingAudio ? <EditAudiobookDialog
                 audiobook={editingAudio}
                 textBooks={library.books}
                 onClose={() => setEditingAudio(null)}
                 onSave={audioLib.saveMeta}
                 notify={notify}
-            />
+            /> : null}
 
-            <AudioPlayerDrawer
+            {drawerAudiobook ? <AudioPlayerDrawer
                 audiobook={drawerAudiobook}
                 allAudiobooks={audioLib.audiobooks}
                 open={Boolean(drawerAudiobook)}
@@ -1141,14 +1151,14 @@ export default function App() {
                 onOpenLinkedBook={(filename, headingIndex) =>
                     void openBookByFilename(filename, undefined, undefined, headingIndex)
                 }
-            />
+            /> : null}
 
             <AudioMiniPlayer
                 player={audioPlayer}
                 onOpenLinkedBook={(filename) => void openBookByFilename(filename)}
             />
 
-            <TranslateDialog
+            {translating && reader ? <TranslateDialog
                 open={translating && Boolean(reader)}
                 book={reader?.book ?? null}
                 notify={notify}
@@ -1172,7 +1182,7 @@ export default function App() {
                         notify('کتاب ترجمه شد اما بازخوانی متن انجام نشد؛ دوباره باز کنید.', 'error');
                     }
                 }}
-            />
+            /> : null}
 
             <LibraryOnboardingModal
                 open={Boolean(locationInfo && !locationInfo.configured && !onboardingDismissed)}

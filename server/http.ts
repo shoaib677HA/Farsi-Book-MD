@@ -73,8 +73,10 @@ export function sendJsonCached(
     payload: unknown,
     options: { etag?: string; cacheControl?: string } = {}
 ): void {
-    const body = JSON.stringify(payload);
-    const etag = options.etag || `W/"${crypto.createHash('sha1').update(body).digest('base64url')}"`;
+    // A supplied ETag already identifies the payload. Avoid serializing a
+    // potentially multi-megabyte response on cache hits and 304 responses.
+    let body: string | undefined;
+    const etag = options.etag || `W/"${crypto.createHash('sha1').update(body = JSON.stringify(payload)).digest('base64url')}"`;
 
     if (status === 200 && req.headers['if-none-match'] === etag) {
         res.writeHead(304, { ETag: etag, 'Cache-Control': options.cacheControl || 'no-cache' });
@@ -84,7 +86,7 @@ export function sendJsonCached(
 
     let cached = jsonResponseCache.get(etag);
     if (!cached) {
-        const json = Buffer.from(body, 'utf-8');
+        const json = Buffer.from(body ?? JSON.stringify(payload), 'utf-8');
         cached = { etag, json, gzip: null };
         if (jsonResponseCache.size >= MAX_JSON_CACHE_ENTRIES) {
             const oldest = jsonResponseCache.keys().next().value;
