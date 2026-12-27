@@ -205,7 +205,7 @@ npm start           # اجرای نسخهٔ ساخته‌شده
 | --- | --- |
 | درر نت، عربی | [Google Drive](https://drive.google.com/drive/folders/1j9NuUM9v1w0KZHz6kj7ZtN5QnNOYUZC9?usp=sharing) |
 | مکتبه شامله، عربی | [Google Drive](https://drive.google.com/drive/folders/166rJsjVJsHjauYycVpI6At8uMFX0sJ5i?usp=sharing) |
-| کتابخانه قلم، عربی | [Google Drive](https://drive.google.com/file/d/1Ff_PMHYMcdqPdLsHpvQtL97TlpVV8qrF/view?usp=sharing) |
+| کتابخانه قلم، فارسی | [Google Drive](https://drive.google.com/file/d/1Ff_PMHYMcdqPdLsHpvQtL97TlpVV8qrF/view?usp=sharing) |
 
 برای خبرها و پیوندهای بیشتر به [کانال تلگرام](https://t.me/shamelafarsi) سر بزنید.
 
