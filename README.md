@@ -207,7 +207,7 @@ npm start           # اجرای نسخهٔ ساخته‌شده
 | مکتبه شامله، عربی | [Google Drive](https://drive.google.com/drive/folders/166rJsjVJsHjauYycVpI6At8uMFX0sJ5i?usp=sharing) |
 | کتابخانه قلم، فارسی | [Google Drive](https://drive.google.com/file/d/1Ff_PMHYMcdqPdLsHpvQtL97TlpVV8qrF/view?usp=sharing) |
 
-برای خبرها و پیوندهای بیشتر به [کانال تلگرام](https://t.me/shamelafarsi) سر بزنید.
+برای خبرها، دانلود کتاب ها، و اخرین نسخه برنامه و پیوندهای بیشتر به [کانال تلگرام](https://t.me/shamelafarsi) سر بزنید.
 
 ---
 
