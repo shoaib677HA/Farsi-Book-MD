@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/TypeScript-5%2B-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Node.js-20.19%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js" />
   <img src="https://img.shields.io/badge/Electron-42-47848F?logo=electron&logoColor=white" alt="Electron" />
-  <img src="https://img.shields.io/badge/نسخه-2.0.0-6366f1" alt="نسخه ۲.۰.۰" />
+  <img src="https://img.shields.io/badge/نسخه-2.0.0-6366f1" alt="نسخه 5.2.0" />
 </p>
 
 [شروع سریع](#quick-start) · [امکانات](#features) · [تصاویر](#screenshots) · [ساخت نسخهٔ نهایی](#build) · [منابع کتاب](#books)
@@ -55,9 +55,12 @@
 ## 🖼️ تصاویر برنامه
 
 <div align="center">
-  <img width="95%" alt="نمایی از رابط کتابخانه فارسی MD" src="https://github.com/user-attachments/assets/75edabb8-880f-4e56-92e5-6c218ca30b3c" />
+<img width="1920" height="1080" alt="Screenshot 2026-12-28 142334" src="https://github.com/user-attachments/assets/e0be1777-96c5-4732-948c-1a73e4cc7f77" />
   <br /><br />
-  <img width="95%" alt="نمای دیگری از برنامه کتابخانه فارسی MD" src="https://github.com/user-attachments/assets/f13e0541-ae76-4d0c-ab40-f5c0600904d9" />
+<img width="1920" height="1080" alt="Screenshot 2026-12-28 142424" src="https://github.com/user-attachments/assets/f1771b3f-fe00-4308-b730-0fefca5fe309" />
+  <br /><br />
+<img width="1920" height="1080" alt="Screenshot 2026-12-28 142646" src="https://github.com/user-attachments/assets/4dcc6c70-b9a0-451f-9dc9-55323ebb6422" />
+
 </div>
 
 <a name="quick-start"></a>
